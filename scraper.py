@@ -19,10 +19,12 @@ Usage:
   python scraper.py
 """
 
+import html
 import json
 import os
 import time
-from datetime import datetime, date, timedelta, timezone
+from datetime import datetime, date, timedelta
+from zoneinfo import ZoneInfo
 # curl_cffi impersonates Chrome's TLS fingerprint, which bypasses Cloudflare bot
 # detection on sites like NVIDIA. It is API-compatible with the requests library.
 from curl_cffi import requests
@@ -68,7 +70,7 @@ ISRAEL_KEYWORDS = ["israel", "tel aviv", "tel-aviv", "haifa", "jerusalem", "herz
 
 # State files. In GitHub Actions these are carried between runs via actions/cache.
 SEEN_JOBS_FILE        = os.getenv("SEEN_JOBS_FILE", "seen_jobs.json")
-SEEN_JOBS_EXPIRY_DAYS = 90   # drop entries older than this from seen_jobs.json
+SEEN_JOBS_EXPIRY_DAYS = 90   # forget jobs not seen open for this many days
 TELEGRAM_OFFSET_FILE  = os.getenv("TELEGRAM_OFFSET_FILE", "telegram_offset.json")
 NOTIFY_SETTINGS_FILE  = os.getenv("NOTIFY_SETTINGS_FILE", "notify_settings.json")
 SCRAPER_HEALTH_FILE   = os.getenv("SCRAPER_HEALTH_FILE", "scraper_health.json")
@@ -115,6 +117,38 @@ META_PAGE_URL = "https://www.metacareers.com/jobsearch/?offices[0]=Israel"
 # A scraper that fails this many runs in a row (≈ hours, at the hourly schedule)
 # triggers a one-time Telegram warning, and a follow-up when it recovers.
 SCRAPER_FAILURE_ALERT_THRESHOLD = 6
+
+
+ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
+TELEGRAM_MAX_LEN = 4000   # Telegram's hard limit is 4096; leave headroom
+
+
+def http(method: str, url: str, retries: int = 3, **kwargs):
+    """
+    curl_cffi request (Chrome fingerprint) with retries on transient errors:
+    connection failures, 429 (rate limited) and 5xx. Honors Retry-After up to 30s.
+    Raises on the final failure; returns the response otherwise (caller checks status).
+    """
+    kwargs.setdefault("impersonate", "chrome")
+    kwargs.setdefault("timeout", 20)
+    for attempt in range(retries):
+        last = attempt == retries - 1
+        try:
+            response = requests.request(method, url, **kwargs)
+        except Exception:
+            if last:
+                raise
+            time.sleep(2 * 3 ** attempt)   # 2s, 6s
+            continue
+        if response.status_code == 429 or response.status_code >= 500:
+            if last:
+                return response
+            retry_after = response.headers.get("Retry-After", "")
+            wait = min(int(retry_after), 30) if retry_after.isdigit() else 2 * 3 ** attempt
+            print(f"[HTTP] {response.status_code} from {url[:60]} — retrying in {wait}s")
+            time.sleep(wait)
+            continue
+        return response
 
 
 class ScraperError(Exception):
@@ -196,7 +230,7 @@ class Job:
         Handles multiple formats returned by different job APIs:
           - 'November  4, 2025'   (Amazon)
           - '2025-11-04'          (ISO format, for future scrapers)
-          - 'Posted 3 Days Ago'   (NVIDIA / Workday)
+          - 'Posted Today' / 'Posted Yesterday' / 'Posted 3 Days Ago' (Workday)
           - 'Posted 30+ Days Ago' (NVIDIA / Workday — treated as 30 days)
         """
         text = self.posted.strip()
@@ -204,6 +238,10 @@ class Job:
         # Workday format: "Posted 3 Days Ago" or "Posted 30+ Days Ago"
         if text.lower().startswith("posted"):
             import re
+            if "today" in text.lower():
+                return 0
+            if "yesterday" in text.lower():
+                return 1
             match = re.search(r"(\d+)\+?\s+days?\s+ago", text, re.IGNORECASE)
             if match:
                 return int(match.group(1))
@@ -277,7 +315,7 @@ def fetch_amazon_jobs() -> list[Job]:
     }
 
     try:
-        response = requests.get(url, headers=headers, timeout=10, impersonate="chrome")
+        response = http("GET", url, headers=headers, timeout=10, impersonate="chrome")
         response.raise_for_status()
     except Exception as e:
         raise ScraperError(f"[Amazon] Request failed: {e}")
@@ -329,7 +367,7 @@ def _fetch_microsoft_summary(position_id: int) -> tuple[str, str]:
         A tuple of (summary, public_url). Both are empty strings on failure.
     """
     try:
-        r = requests.get(
+        r = http("GET", 
             f"https://apply.careers.microsoft.com/api/pcsx/position_details"
             f"?position_id={position_id}&domain=microsoft.com&hl=en",
             impersonate="chrome",
@@ -380,7 +418,7 @@ def fetch_microsoft_jobs() -> list[Job]:
     }
 
     try:
-        response = requests.get(
+        response = http("GET", 
             MICROSOFT_SEARCH_URL,
             params=params,
             impersonate="chrome",
@@ -439,7 +477,7 @@ def fetch_apple_jobs() -> list[Job]:
     import re as _re
 
     try:
-        response = requests.get(
+        response = http("GET", 
             APPLE_SEARCH_URL,
             impersonate="chrome",
             timeout=15,
@@ -508,7 +546,7 @@ def fetch_apple_jobs() -> list[Job]:
 
 def _workday_post(api_url: str, label: str, body: dict) -> dict:
     try:
-        response = requests.post(api_url, json=body, impersonate="chrome", timeout=20)
+        response = http("POST", api_url, json=body, impersonate="chrome", timeout=20)
         response.raise_for_status()
         return response.json()
     except Exception as e:
@@ -613,7 +651,7 @@ def fetch_paloalto_jobs() -> list[Job]:
 def fetch_monday_jobs() -> list[Job]:
     """Fetch monday.com postings from their Ashby job board."""
     try:
-        response = requests.get(MONDAY_ASHBY_URL, impersonate="chrome", timeout=20)
+        response = http("GET", MONDAY_ASHBY_URL, impersonate="chrome", timeout=20)
         response.raise_for_status()
         raw = response.json().get("jobs", [])
     except Exception as e:
@@ -658,7 +696,7 @@ def fetch_google_jobs() -> list[Job]:
     page, total = 1, None
     while page <= 10:
         try:
-            response = requests.get(
+            response = http("GET", 
                 GOOGLE_SEARCH_URL,
                 params={"location": "Israel", "target_level": "INTERN_AND_APPRENTICE", "page": page},
                 impersonate="chrome",
@@ -849,8 +887,8 @@ def load_seen_jobs() -> dict[str, str]:
     """
     Load seen job IDs from disk.
 
-    Returns a dict mapping job_id → ISO date first seen.
-    Entries older than SEEN_JOBS_EXPIRY_DAYS are dropped automatically.
+    Returns a dict mapping job_id → ISO date the job was last seen open.
+    Entries not seen for SEEN_JOBS_EXPIRY_DAYS are dropped automatically.
     Migrates transparently from the old list format.
     """
     if not os.path.exists(SEEN_JOBS_FILE):
@@ -909,13 +947,12 @@ def _format_bullets(summary: str, max_bullets: int = 4, max_len: int = 80) -> st
 
     return "\n".join(bullets)
 
-def send_telegram_message(text: str, silent: bool = False) -> None:
+def send_telegram_message(text: str, silent: bool = False) -> bool:
     """
-    Send a message to your Telegram chat via the bot.
+    Send a message to your Telegram chat via the bot. Returns True on success.
 
-    Args:
-        text:   The message text to send. Supports HTML formatting.
-        silent: If True, deliver with no sound or banner (notification still appears in chat).
+    Uses HTML formatting. If Telegram rejects the HTML (400), retries once as
+    plain text so the content still gets through.
     """
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
@@ -926,13 +963,48 @@ def send_telegram_message(text: str, silent: bool = False) -> None:
         "disable_notification": silent,
     }
     try:
-        response = requests.post(url, json=payload, timeout=10, impersonate="chrome")
+        response = http("POST", url, json=payload, timeout=15)
+        if response.status_code == 400:
+            print(f"[Telegram] HTML rejected ({response.text[:200]}); resending as plain text.")
+            import re as _re
+            payload.pop("parse_mode")
+            payload["text"] = html.unescape(_re.sub(r"<[^>]+>", "", text))
+            response = http("POST", url, json=payload, timeout=15)
         response.raise_for_status()
+        return True
     except Exception as e:
         print(f"[Telegram] Failed to send message: {e}")
+        return False
 
 
-def notify_new_jobs(new_jobs: list[Job]) -> None:
+def send_long_message(lines: list[str], silent: bool = False) -> bool:
+    """Send lines as one or more messages, splitting on line boundaries under Telegram's size limit."""
+    chunks, current = [], ""
+    for line in lines:
+        line = line[:TELEGRAM_MAX_LEN]
+        if current and len(current) + len(line) + 1 > TELEGRAM_MAX_LEN:
+            chunks.append(current)
+            current = line.lstrip("\n")
+        else:
+            current = f"{current}\n{line}" if current else line
+    if current:
+        chunks.append(current)
+    ok = True
+    for chunk in chunks:
+        ok = send_telegram_message(chunk, silent=silent) and ok
+    return ok
+
+
+def esc(text: str) -> str:
+    """Escape text for Telegram HTML (job titles like "R&D Intern" would otherwise break it)."""
+    return html.escape(text or "", quote=True)
+
+
+def _job_link(job: "Job") -> str:
+    return f'• <a href="{esc(job.url)}">{esc(job.title)}</a>'
+
+
+def notify_new_jobs(new_jobs: list[Job]) -> set[str]:
     """
     Send a Telegram alert for each new job, and print a summary to the terminal.
 
@@ -941,10 +1013,15 @@ def notify_new_jobs(new_jobs: list[Job]) -> None:
 
     Args:
         new_jobs: Jobs that have not been reported in a previous run.
+
+    Returns:
+        IDs of the jobs whose alert was delivered. Jobs whose alert failed are
+        left out so they get retried on the next run instead of being lost.
     """
+    sent: set[str] = set()
     if not new_jobs:
         print("No new student jobs found.")
-        return
+        return sent
 
     print(f"\n{'='*60}")
     print(f"  {len(new_jobs)} NEW STUDENT JOB(S) FOUND")
@@ -970,19 +1047,22 @@ def notify_new_jobs(new_jobs: list[Job]) -> None:
         # Build requirements block — formatted as bullet points
         if job.summary:
             bullets = _format_bullets(job.summary)
-            summary_block = f"\n\n📋 <b>Requirements:</b>\n{bullets}" if bullets else ""
+            summary_block = f"\n\n📋 <b>Requirements:</b>\n{esc(bullets)}" if bullets else ""
         else:
             summary_block = ""
 
         # Telegram message — concise, bullet-formatted
         message = (
-            f"{emoji} <b>{job.company} — {job.title}</b>\n"
-            f"📍 {job.location}\n"
-            f"📅 {job.posted} <i>({age_label})</i>"
+            f"{emoji} <b>{esc(job.company)} — {esc(job.title)}</b>\n"
+            f"📍 {esc(job.location)}\n"
+            f"📅 {esc(job.posted)} <i>({age_label})</i>"
             f"{summary_block}\n\n"
-            f"🔗 <a href=\"{job.url}\">View Job</a>"
+            f"🔗 <a href=\"{esc(job.url)}\">View Job</a>"
         )
-        send_telegram_message(message)
+        if send_telegram_message(message):
+            sent.add(job.job_id)
+
+    return sent
 
 
 # ── Bot commands ─────────────────────────────────────────────────────────────
@@ -1019,7 +1099,7 @@ def get_pending_commands() -> list[str]:
     offset = _load_telegram_offset()
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
     try:
-        r = requests.get(url, params={"offset": offset, "timeout": 0}, timeout=10, impersonate="chrome")
+        r = http("GET", url, params={"offset": offset, "timeout": 0}, timeout=10, impersonate="chrome")
         data = r.json()
     except Exception as e:
         print(f"[Telegram] getUpdates failed: {e}")
@@ -1030,7 +1110,13 @@ def get_pending_commands() -> list[str]:
     for update in data.get("result", []):
         update_id = update["update_id"]
         max_id = max(max_id, update_id)
-        text = update.get("message", {}).get("text", "")
+        message = update.get("message") or {}
+        text = message.get("text", "")
+        chat_id = str((message.get("chat") or {}).get("id", ""))
+        if chat_id != str(TELEGRAM_CHAT_ID):
+            if text.startswith("/"):
+                print(f"[Bot] Ignoring {text.split()[0]!r} from unknown chat {chat_id}")
+            continue
         if text.startswith("/"):
             cmd = text.split()[0].lower().split("@")[0]  # strip /cmd@botname
             if cmd not in commands:
@@ -1054,11 +1140,10 @@ def send_list(all_jobs: list[Job]) -> None:
 
     lines = [f"📋 <b>Open student roles ({len(all_jobs)} total)</b>"]
     for company, jobs in sorted(by_company.items()):
-        lines.append(f"\n<b>{company}</b>")
-        for job in jobs:
-            lines.append(f"• <a href=\"{job.url}\">{job.title}</a>")
+        lines.append(f"\n<b>{esc(company)}</b>")
+        lines.extend(_job_link(job) for job in jobs)
 
-    send_telegram_message("\n".join(lines))
+    send_long_message(lines)
 
 
 def send_stats(all_jobs: list[Job]) -> None:
@@ -1073,7 +1158,7 @@ def send_stats(all_jobs: list[Job]) -> None:
 
     lines = ["📊 <b>Open roles by company</b>\n"]
     for company, count in sorted(by_company.items(), key=lambda x: -x[1]):
-        lines.append(f"• {company}: {count}")
+        lines.append(f"• {esc(company)}: {count}")
     lines.append(f"\n<b>Total: {len(all_jobs)}</b>")
 
     send_telegram_message("\n".join(lines))
@@ -1081,11 +1166,10 @@ def send_stats(all_jobs: list[Job]) -> None:
 
 # ── Weekly digest ─────────────────────────────────────────────────────────────
 
-def send_weekly_digest(all_jobs: list[Job]) -> None:
+def send_weekly_digest(all_jobs: list[Job]) -> bool:
     """Send a silent Sunday morning summary of all currently open roles."""
     if not all_jobs:
-        send_telegram_message("📋 <b>Weekly digest</b>\n\nNo open student roles this week.", silent=True)
-        return
+        return send_telegram_message("📋 <b>Weekly digest</b>\n\nNo open student roles this week.", silent=True)
 
     by_company: dict[str, list[Job]] = {}
     for job in all_jobs:
@@ -1093,11 +1177,10 @@ def send_weekly_digest(all_jobs: list[Job]) -> None:
 
     lines = [f"📋 <b>Weekly digest — {len(all_jobs)} open role(s)</b>"]
     for company, jobs in sorted(by_company.items()):
-        lines.append(f"\n<b>{company}</b>")
-        for job in jobs:
-            lines.append(f"• <a href=\"{job.url}\">{job.title}</a>")
+        lines.append(f"\n<b>{esc(company)}</b>")
+        lines.extend(_job_link(job) for job in jobs)
 
-    send_telegram_message("\n".join(lines), silent=True)
+    return send_long_message(lines, silent=True)
 
 
 # ── Scraper health ───────────────────────────────────────────────────────────
@@ -1128,13 +1211,13 @@ def update_scraper_health(failures: dict[str, str], succeeded: list[str]) -> Non
         health[name] = count
         if count == SCRAPER_FAILURE_ALERT_THRESHOLD:
             send_telegram_message(
-                f"⚠️ <b>{name}</b> has failed {count} runs in a row — it may need fixing.\n"
-                f"<code>{error[:300]}</code>"
+                f"⚠️ <b>{esc(name)}</b> has failed {count} runs in a row — it may need fixing.\n"
+                f"<code>{esc(error[:300])}</code>"
             )
 
     for name in succeeded:
         if health.get(name, 0) >= SCRAPER_FAILURE_ALERT_THRESHOLD:
-            send_telegram_message(f"✅ <b>{name}</b> is working again.", silent=True)
+            send_telegram_message(f"✅ <b>{esc(name)}</b> is working again.", silent=True)
         health.pop(name, None)
 
     with open(SCRAPER_HEALTH_FILE, "w") as f:
@@ -1224,27 +1307,38 @@ def main():
             return
         print(f"[Cold start] Seeding {len(all_jobs)} job(s) as seen without alerting.")
         companies = len({j.company for j in all_jobs})
-        broken = f"\n⚠️ Not working right now: {', '.join(failures)}" if failures else ""
-        send_telegram_message(
+        broken = f"\n⚠️ Not working right now: {esc(', '.join(failures))}" if failures else ""
+        sent_ok = send_telegram_message(
             "🔄 <b>Job alerts are back online</b>\n"
             f"Watching {len(SCRAPERS)} companies; {len(all_jobs)} matching role(s) open "
             f"right now across {companies} of them.\n"
             "You'll get an alert for each new posting from here on. Send /list to see current ones."
             f"{broken}"
         )
+        if not sent_ok:
+            print("[Cold start] Couldn't send the summary; will try again next run.")
+            return
+        delivered = {j.job_id for j in all_jobs}
     else:
-        notify_new_jobs(new_jobs)
+        delivered = notify_new_jobs(new_jobs)
 
-    # Weekly digest — Sunday at 07:00 UTC (≈ 10:00 AM Israel time)
-    now = datetime.now(timezone.utc)
-    if now.weekday() == 6 and now.hour == 7:
+    # Weekly digest — Sunday from 10:00 Israel time. Tracked by date rather than
+    # an exact hour, because GitHub often starts scheduled runs late.
+    now_il = datetime.now(ISRAEL_TZ)
+    today_il = now_il.date().isoformat()
+    if (now_il.weekday() == 6 and now_il.hour >= 10
+            and notify_settings.get("last_digest") != today_il):
         print("[Digest] Sending weekly digest...")
-        send_weekly_digest(all_jobs)
+        if send_weekly_digest(all_jobs):
+            notify_settings["last_digest"] = today_il
+            _save_notify_settings(notify_settings)
 
-    # Persist seen jobs (new entries get today's date; old entries keep their date)
+    # Persist seen jobs. Every job still open gets today's date ("last seen"),
+    # so long-running postings don't expire and get re-alerted. New jobs are
+    # only recorded once their alert was actually delivered.
     today = date.today().isoformat()
     for job in all_jobs:
-        if job.job_id not in seen:
+        if job.job_id in seen or job.job_id in delivered:
             seen[job.job_id] = today
     save_seen_jobs(seen)
 

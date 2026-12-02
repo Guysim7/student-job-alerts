@@ -1284,7 +1284,7 @@ def _save_telegram_offset(offset: int) -> None:
 
 def _load_notify_settings() -> dict:
     if not os.path.exists(NOTIFY_SETTINGS_FILE):
-        return {"notify_success": True}
+        return {"notify_success": False}
     with open(NOTIFY_SETTINGS_FILE) as f:
         return json.load(f)
 
@@ -1553,8 +1553,8 @@ def main():
             seen[job.job_id] = today
     save_seen_jobs(seen)
 
-    # Silent success ping (if not muted)
-    if notify_settings.get("notify_success", True):
+    # Silent success ping — off by default, turned on with /unmute
+    if notify_settings.get("notify_success", False):
         send_telegram_message("✅ Scraper ran successfully", silent=True)
 
 

@@ -32,7 +32,7 @@ Send these to the bot; they're answered on the next run (within ~20 minutes).
 
 - `/list` — all currently open matching roles, grouped by company
 - `/stats` — count of open roles per company
-- `/mute` / `/unmute` — turn the silent "✅ ran successfully" ping off / on
+- `/unmute` / `/mute` — turn the silent "✅ ran successfully" ping (sent every run) on / off. Off by default.
 
 You also get a silent weekly digest on Sunday mornings.
 

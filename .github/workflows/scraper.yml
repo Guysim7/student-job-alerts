@@ -11,12 +11,16 @@ jobs:
   # Handles: Amazon, Microsoft, Apple, Check Point, Mobileye, Motorola, monday.com, CyberArk
   scrape-main:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write   # needed by the keep-alive step below
     steps:
       - name: Check out the repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -24,7 +28,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Restore seen jobs cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             seen_jobs.json
@@ -35,7 +39,7 @@ jobs:
             seen-jobs-main-
 
       - name: Restore workday heartbeat
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: heartbeat_workday.json
           key: heartbeat-workday-${{ github.run_id }}
@@ -50,7 +54,7 @@ jobs:
         run: python scraper.py
 
       - name: Save seen jobs cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         if: always()
         with:
           path: |
@@ -58,6 +62,16 @@ jobs:
             telegram_offset.json
             notify_settings.json
           key: seen-jobs-main-${{ github.run_id }}
+
+      # GitHub disables scheduled workflows in public repos after 60 days without
+      # repository activity. Re-enabling the (already enabled) workflow through the
+      # API resets that timer, so the bot keeps running even if nobody commits.
+      - name: Keep workflow alive
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/scraper.yml/enable"
 
       - name: Notify failure
         if: failure()
@@ -75,10 +89,10 @@ jobs:
     runs-on: self-hosted
     steps:
       - name: Check out the repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -98,7 +112,7 @@ jobs:
         run: SEEN_JOBS_FILE="$HOME/seen_jobs_workday.json" python scraper.py
 
       - name: Save workday heartbeat to cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         if: always()
         with:
           path: heartbeat_workday.json

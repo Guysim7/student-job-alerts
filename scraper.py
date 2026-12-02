@@ -74,6 +74,7 @@ SEEN_JOBS_EXPIRY_DAYS = 90   # forget jobs not seen open for this many days
 TELEGRAM_OFFSET_FILE  = os.getenv("TELEGRAM_OFFSET_FILE", "telegram_offset.json")
 NOTIFY_SETTINGS_FILE  = os.getenv("NOTIFY_SETTINGS_FILE", "notify_settings.json")
 SCRAPER_HEALTH_FILE   = os.getenv("SCRAPER_HEALTH_FILE", "scraper_health.json")
+REQUIREMENTS_FILE     = os.getenv("REQUIREMENTS_FILE", "requirements_cache.json")
 
 # Base URL used when building full links to Amazon job listings.
 AMAZON_BASE_URL = "https://www.amazon.jobs"
@@ -176,6 +177,85 @@ def _matches_words(text: str, keywords: list[str], whole_word: bool) -> bool:
     return False
 
 
+DEGREE_LABELS = ["B.Sc", "M.Sc", "PhD"]
+
+# Patterns are matched against lowercase plain text. Hebrew is included because
+# some Israeli postings are written in Hebrew.
+DEGREE_PATTERNS = {
+    "B.Sc": [
+        r"\bb\.?\s?sc\b", r"\bbachelor", r"\bundergrad", r"\bb\.s\.", r"\bbs\s*/", r"/\s*bs\b",
+        r"\bbs (degree|student|in)\b", r"\bb\.?a\.? (degree|in)\b", r"\bfirst degree\b",
+        r"תואר ראשון",
+    ],
+    "M.Sc": [
+        r"\bm\.?\s?sc\b", r"\bmaster'?s\b", r"\bmaster (degree|of|student)", r"\bm\.s\.",
+        r"\bms\s*/", r"/\s*ms\b", r"\bms (degree|student|in)\b", r"\bsecond degree\b",
+        r"תואר שני",
+    ],
+    "PhD": [
+        r"\bph\.?\s?d\b", r"\bdoctora(l|te)\b",
+        r"תואר שלישי", r"דוקטורט",
+    ],
+}
+
+# Stage 2 field check: the description must mention a relevant field of study...
+CS_FIELD_PATTERNS = [
+    r"computer science", r"software engineering", r"computer engineering", r"information systems",
+    r"data science", r"electrical (and computer )?engineering", r"mathematics", r"\bmath\b", r"statistics",
+    r"\bcs\b", r"\bee\b",
+    r"מדעי המחשב", r"הנדסת תוכנה", r"הנדסת מחשבים", r"מערכות מידע", r"מדעי הנתונים", r"הנדסת חשמל", r"מתמטיקה",
+]
+# ...or ask for programming / CS skills.
+CS_SKILL_PATTERNS = [
+    r"\bpython\b", r"c\+\+", r"\bjava\b", r"javascript", r"typescript", r"\bgo(lang)?\b(?= |,)",
+    r"\bprogramming\b", r"\bcoding\b", r"software development", r"\balgorithms?\b",
+    r"data structures", r"machine learning", r"deep learning", r"\bsql\b", r"\blinux\b",
+    r"תכנות", r"פיתוח תוכנה",
+]
+
+# Where the requirements usually start. If none is found the whole text is used.
+REQUIREMENTS_MARKERS = [
+    "minimum qualifications", "basic qualifications", "qualifications", "requirements",
+    "what you'll need", "what you will need", "what we're looking for", "what we are looking for",
+    "who you are", "about you", "you have", "your background", "you'll bring", "you will bring",
+    "דרישות",
+]
+
+
+def html_to_text(raw: str) -> str:
+    import re as _re
+    text = _re.sub(r"<[^>]+>", " ", raw or "")
+    return _re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def is_cs_relevant_text(text: str) -> bool:
+    """True if a job description mentions a CS-related field of study or programming skills."""
+    import re as _re
+    plain = html_to_text(text).lower()
+    return any(_re.search(p, plain) for p in CS_FIELD_PATTERNS + CS_SKILL_PATTERNS)
+
+
+# Stage-2 results per job ID, so a description is fetched once, not every run.
+# Loaded/saved by main(); entries expire with the same rule as seen jobs.
+_REQUIREMENTS_CACHE: dict[str, dict] = {}
+
+
+def classify_degrees(text: str) -> set[str]:
+    """
+    Return which degree levels ("B.Sc", "M.Sc", "PhD") the requirements mention.
+
+    Looks from the first requirements heading onward, so that company blurbs
+    above it ("our team of PhDs...") don't count.
+    """
+    import re as _re
+    plain = html_to_text(text).lower()
+    starts = [plain.find(m) for m in REQUIREMENTS_MARKERS if m in plain]
+    if starts:
+        plain = plain[min(starts):]
+    return {label for label, patterns in DEGREE_PATTERNS.items()
+            if any(_re.search(p, plain) for p in patterns)}
+
+
 class Job:
     """Represents a single job posting."""
 
@@ -197,31 +277,79 @@ class Job:
         self.url      = url
         self.posted   = posted
         self.summary  = summary
-
-    def is_student_role(self) -> bool:
-        """Return True if the job title contains any student-relevant keyword (whole words,
-        so "International Sales" doesn't count as "intern")."""
-        return _matches_words(self.title, STUDENT_KEYWORDS, whole_word=True)
+        # Degree levels found in the job's requirements, e.g. ["B.Sc", "M.Sc"].
+        # [] = requirements read but no degree mentioned; None = not checked / couldn't read.
+        self.degrees: list[str] | None = None
 
     def is_in_israel(self) -> bool:
         """Return True if the job location is in Israel."""
         location_lower = self.location.lower()
         return any(kw in location_lower for kw in ISRAEL_KEYWORDS)
 
-    def is_bsc_level(self) -> bool:
+    def passes_title_filter(self) -> bool:
         """
-        Return True if the job is appropriate for a BSc student.
-
-        Excludes roles that explicitly require a PhD or Master's degree,
-        and roles in unrelated fields (HR, marketing, finance, etc.).
+        Stage 1 (cheap, title only): a student role whose title doesn't say
+        PhD/MSc. Keywords match whole words, so "International" isn't "intern".
+        Everything else (degree level, field) is decided from the description.
         """
         title_lower = self.title.lower()
-        # Reject PhD / MSc roles
         if any(kw in title_lower for kw in DEGREE_EXCLUDE_KEYWORDS):
             return False
-        # Keep only CS-relevant roles. Match at the start of a word so "engineer"
-        # also matches "engineering" but "ai" doesn't match "maintenance".
+        return _matches_words(self.title, STUDENT_KEYWORDS, whole_word=True)
+
+    def title_looks_cs(self) -> bool:
+        """Fallback CS check on the title, used only when the description can't be read."""
         return _matches_words(self.title, CS_KEYWORDS, whole_word=False)
+
+    def check_requirements(self, fetch_text) -> bool:
+        """
+        Stage 2: read the job's description and decide by degree and field.
+
+        fetch_text: callable returning the description (HTML is fine).
+        Skips the job if the requirements mention only M.Sc / PhD, or if the
+        description has nothing CS-related (no relevant field, no programming).
+        Results are cached per job ID. If the description can't be fetched,
+        falls back to the title CS keywords and shows the degree as unknown.
+        """
+        cached = _REQUIREMENTS_CACHE.get(self.job_id)
+        if cached is not None:
+            self.degrees = cached.get("degrees")
+            # Some sources fill in the URL/summary while fetching details (Microsoft).
+            self.url     = cached.get("url") or self.url
+            self.summary = cached.get("summary") or self.summary
+            cached["seen"] = date.today().isoformat()
+            return cached["keep"]
+
+        try:
+            text = fetch_text() or ""
+        except Exception as e:
+            print(f"[{self.company}] Couldn't read description for {self.title!r}: {e}")
+            return self.title_looks_cs()
+        if not html_to_text(text):
+            print(f"[{self.company}] Empty description for {self.title!r}")
+            return self.title_looks_cs()
+
+        found = classify_degrees(text)
+        self.degrees = [d for d in DEGREE_LABELS if d in found]
+        if found and "B.Sc" not in found:
+            keep, reason = False, f"requires {'/'.join(self.degrees)}"
+        elif not is_cs_relevant_text(text):
+            keep, reason = False, "not CS-related"
+        else:
+            keep, reason = True, ""
+        if not keep:
+            print(f"[{self.company}] Skipped ({reason}): {self.title!r}")
+
+        _REQUIREMENTS_CACHE[self.job_id] = {
+            "keep": keep, "degrees": self.degrees, "seen": date.today().isoformat(),
+            "url": self.url, "summary": self.summary,
+        }
+        return keep
+
+    def degree_label(self) -> str:
+        if self.degrees is None:
+            return "unknown (couldn't read requirements)"
+        return " / ".join(self.degrees) if self.degrees else "not specified"
 
     def age_in_days(self) -> int | None:
         """
@@ -344,14 +472,17 @@ def fetch_amazon_jobs() -> list[Job]:
             posted   = item.get("posted_date", ""),
             summary  = summary,
         )
-        # Only keep BSc CS-relevant student roles based in Israel
-        if job.is_student_role() and job.is_in_israel() and job.is_bsc_level():
+        # Search results already include the full requirements — no extra request.
+        if job.is_in_israel() and job.passes_title_filter() and job.check_requirements(
+            lambda item=item: " ".join(item.get(k, "") or "" for k in
+                                       ("basic_qualifications", "preferred_qualifications", "description"))
+        ):
             jobs.append(job)
 
     return jobs
 
 
-def _fetch_microsoft_summary(position_id: int) -> tuple[str, str]:
+def _fetch_microsoft_details(position_id: int) -> tuple[str, str, str]:
     """
     Fetch the job description for a single Microsoft position and extract
     the qualifications section as a short summary.
@@ -364,7 +495,7 @@ def _fetch_microsoft_summary(position_id: int) -> tuple[str, str]:
         position_id: The numeric job ID from the search results.
 
     Returns:
-        A tuple of (summary, public_url). Both are empty strings on failure.
+        A tuple of (summary, public_url, full_description_html).
     """
     try:
         r = http("GET", 
@@ -386,11 +517,10 @@ def _fetch_microsoft_summary(position_id: int) -> tuple[str, str]:
         summary = desc[qual_idx:qual_idx + 500] + "…" if qual_idx >= 0 else desc[:400] + "…"
 
         public_url = data.get("publicUrl", "")
-        return summary, public_url
+        return summary, public_url, data.get("jobDescription", "")
 
     except Exception as e:
-        print(f"[Microsoft] Summary fetch failed for {position_id}: {e}")
-        return "", ""
+        raise ScraperError(f"[Microsoft] Details fetch failed for {position_id}: {e}")
 
 
 def fetch_microsoft_jobs() -> list[Job]:
@@ -448,11 +578,17 @@ def fetch_microsoft_jobs() -> list[Job]:
             summary  = "",      # filled in below after fetching details
         )
 
-        if job.is_student_role() and job.is_bsc_level():
-            # Fetch qualifications summary and correct public URL
-            summary, public_url = _fetch_microsoft_summary(position_id)
+        if not job.passes_title_filter():
+            continue
+        job.url = MICROSOFT_BASE_URL + item.get("positionUrl", "")
+
+        def fetch_details(job=job, position_id=position_id):
+            summary, public_url, description = _fetch_microsoft_details(position_id)
             job.summary = summary
-            job.url = public_url or (MICROSOFT_BASE_URL + item.get("positionUrl", ""))
+            job.url = public_url or job.url
+            return description
+
+        if job.check_requirements(fetch_details):
             jobs.append(job)
 
     return jobs
@@ -464,23 +600,18 @@ def fetch_apple_jobs() -> list[Job]:
 
     Apple renders job data server-side and embeds it in the page HTML as
     window.__staticRouterHydrationData (a JSON-encoded string inside a <script>
-    tag). No separate API call is needed — a single GET request returns all
-    the data we need.
+    tag). The search page gives titles; each matching job's own page gives the
+    full qualifications, which we read for the degree check.
 
     The search URL uses:
       - location=israel-ISR   narrow to Israel postings
       - search=intern         keyword match across title + description
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
     """
     import re as _re
 
     try:
-        response = http("GET", 
+        response = http("GET",
             APPLE_SEARCH_URL,
-            impersonate="chrome",
-            timeout=15,
             headers={
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
@@ -490,43 +621,18 @@ def fetch_apple_jobs() -> list[Job]:
     except Exception as e:
         raise ScraperError(f"[Apple] Request failed: {e}")
 
-    # Extract the SSR hydration JSON from the page HTML.
-    # Apple embeds all page data as: window.__staticRouterHydrationData = JSON.parse("...");
-    m = _re.search(
-        r'window\.__staticRouterHydrationData\s*=\s*JSON\.parse\("(.+?)"\);\s*</script>',
-        response.text,
-        _re.DOTALL,
-    )
-    if not m:
+    data = _apple_hydration(response.text)
+    if data is None:
         raise ScraperError("[Apple] Could not find hydration data in page HTML — layout changed?")
 
-    # The JSON is double-encoded (a JSON string containing escaped JSON).
-    # Decode the outer string escaping first, then parse the inner JSON.
-    try:
-        raw = m.group(1)
-        decoded = raw.encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
-        data = json.loads(decoded)
-    except Exception as e:
-        raise ScraperError(f"[Apple] Failed to parse hydration JSON: {e}")
-
-    raw_jobs = data.get("loaderData", {}).get("search", {}).get("searchResults", [])
     jobs = []
-
-    for item in raw_jobs:
+    for item in data.get("loaderData", {}).get("search", {}).get("searchResults", []):
         position_id = item.get("positionId", "")
         slug        = item.get("transformedPostingTitle", "")
-
-        # Build location string from the locations list (usually one entry)
-        location_parts = [
-            loc.get("name") or loc.get("countryName", "")
-            for loc in item.get("locations", [])
-        ]
-        location = ", ".join(filter(None, location_parts))
-
-        # Strip HTML tags from the job summary (Apple occasionally uses <b> etc.)
-        raw_summary = item.get("jobSummary", "")
-        summary = _re.sub(r"<[^>]+>", " ", raw_summary)
-        summary = _re.sub(r"\s+", " ", summary).strip()
+        location    = ", ".join(filter(None, (
+            loc.get("name") or loc.get("countryName", "") for loc in item.get("locations", [])
+        )))
+        summary = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", item.get("jobSummary", ""))).strip()
 
         job = Job(
             job_id   = f"apple_{position_id}",
@@ -537,11 +643,54 @@ def fetch_apple_jobs() -> list[Job]:
             posted   = item.get("postingDate", ""),   # "Apr 29, 2026" — parsed by %b %d, %Y
             summary  = summary,
         )
-
-        if job.is_student_role() and job.is_bsc_level():
+        if job.passes_title_filter() and job.check_requirements(lambda url=job.url: _apple_requirements(url)):
             jobs.append(job)
 
     return jobs
+
+
+def _apple_hydration(page_html: str) -> dict | None:
+    """Extract Apple's server-rendered page data (window.__staticRouterHydrationData)."""
+    import re as _re
+    m = _re.search(
+        r'window\.__staticRouterHydrationData\s*=\s*JSON\.parse\("(.+?)"\);\s*</script>',
+        page_html,
+        _re.DOTALL,
+    )
+    if not m:
+        return None
+    # The JSON is double-encoded (a JSON string containing escaped JSON).
+    try:
+        decoded = m.group(1).encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
+        return json.loads(decoded)
+    except Exception as e:
+        print(f"[Apple] Failed to parse hydration JSON: {e}")
+        return None
+
+
+def _apple_requirements(url: str) -> str:
+    """Fetch an Apple job page and return its qualification/description text."""
+    import re as _re
+    response = http("GET", url)
+    response.raise_for_status()
+    data = _apple_hydration(response.text)
+    if data is None:
+        raise ScraperError("no hydration data on job page")
+
+    parts: list[str] = []
+
+    def walk(node, key=""):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, k)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, key)
+        elif isinstance(node, str) and _re.search(r"qualif|requirement|description|summary", key, _re.I):
+            parts.append(node)
+
+    walk(data.get("loaderData", {}))
+    return " ".join(parts)
 
 
 def _workday_post(api_url: str, label: str, body: dict) -> dict:
@@ -634,9 +783,19 @@ def _workday_fetch(label: str) -> list[Job]:
             url      = site["base"] + path,
             posted   = item.get("postedOn", ""),
         )
-        if job.is_student_role() and job.is_bsc_level():
+        if job.passes_title_filter() and job.check_requirements(
+            lambda path=path: _workday_job_text(api_url, path)
+        ):
             jobs.append(job)
     return jobs
+
+
+def _workday_job_text(api_url: str, external_path: str) -> str:
+    """Fetch one Workday posting's full description (HTML)."""
+    detail_url = api_url[: -len("/jobs")] + external_path   # …/cxs/<tenant>/<site>/job/<loc>/<title>_<id>
+    response = http("GET", detail_url, headers={"Accept": "application/json"})
+    response.raise_for_status()
+    return response.json().get("jobPostingInfo", {}).get("jobDescription", "")
 
 
 def fetch_nvidia_jobs() -> list[Job]:
@@ -675,7 +834,10 @@ def fetch_monday_jobs() -> list[Job]:
             url      = item.get("jobUrl", ""),
             posted   = (item.get("publishedAt") or "")[:10],
         )
-        if job.is_student_role() and job.is_bsc_level():
+        # The job-board API already includes the full description.
+        if job.passes_title_filter() and job.check_requirements(
+            lambda item=item: item.get("descriptionPlain") or item.get("descriptionHtml") or ""
+        ):
             jobs.append(job)
     return jobs
 
@@ -724,6 +886,7 @@ def fetch_google_jobs() -> list[Job]:
                 locations = entry[9] or []
                 location  = "; ".join(loc[0] for loc in locations if loc and loc[0])
                 quals     = (entry[4] or [None, ""])[1] or ""
+                duties    = (entry[3] or [None, ""])[1] or ""
             except (IndexError, TypeError) as e:
                 print(f"[Google] Skipping unparseable entry: {e}")
                 continue
@@ -736,7 +899,10 @@ def fetch_google_jobs() -> list[Job]:
                 url      = GOOGLE_JOB_URL.format(id=job_id),
                 summary  = summary[:400],
             )
-            if job.is_student_role() and job.is_in_israel() and job.is_bsc_level():
+            # Qualifications are already in the page data — no extra request.
+            if job.is_in_israel() and job.passes_title_filter() and job.check_requirements(
+                lambda quals=quals, duties=duties: quals + " " + duties
+            ):
                 jobs.append(job)
 
         if not entries or page * max(len(entries), 1) >= total:
@@ -875,7 +1041,8 @@ def fetch_meta_jobs() -> list[Job]:
                 url      = url,
                 posted   = str(posted),
             )
-            if job.is_student_role() and job.is_in_israel() and job.is_bsc_level():
+            # The description isn't in the search data; fall back to the title.
+            if job.is_in_israel() and job.passes_title_filter() and job.title_looks_cs():
                 jobs.append(job)
 
     return jobs
@@ -904,6 +1071,26 @@ def load_seen_jobs() -> dict[str, str]:
 
     cutoff = (date.today() - timedelta(days=SEEN_JOBS_EXPIRY_DAYS)).isoformat()
     return {job_id: seen_date for job_id, seen_date in data.items() if seen_date >= cutoff}
+
+
+def load_requirements_cache() -> None:
+    """Load cached stage-2 decisions, dropping entries not seen for SEEN_JOBS_EXPIRY_DAYS."""
+    _REQUIREMENTS_CACHE.clear()
+    if not os.path.exists(REQUIREMENTS_FILE):
+        return
+    try:
+        with open(REQUIREMENTS_FILE) as f:
+            data = json.load(f)
+    except Exception as e:
+        print(f"[Cache] Couldn't read {REQUIREMENTS_FILE}: {e}")
+        return
+    cutoff = (date.today() - timedelta(days=SEEN_JOBS_EXPIRY_DAYS)).isoformat()
+    _REQUIREMENTS_CACHE.update({k: v for k, v in data.items() if v.get("seen", "") >= cutoff})
+
+
+def save_requirements_cache() -> None:
+    with open(REQUIREMENTS_FILE, "w") as f:
+        json.dump(_REQUIREMENTS_CACHE, f, indent=1)
 
 
 def save_seen_jobs(seen: dict[str, str]) -> None:
@@ -1038,6 +1225,7 @@ def notify_new_jobs(new_jobs: list[Job]) -> set[str]:
         print(f"  Company  : {job.company}")
         print(f"  Title    : {color}{job.title}{RESET}")
         print(f"  Location : {job.location}")
+        print(f"  Degree   : {job.degree_label()}")
         print(f"  Posted   : {color}{job.posted} ({age_label}){RESET}")
         if job.summary:
             print(f"  Summary  : {job.summary[:200]}")
@@ -1055,6 +1243,7 @@ def notify_new_jobs(new_jobs: list[Job]) -> set[str]:
         message = (
             f"{emoji} <b>{esc(job.company)} — {esc(job.title)}</b>\n"
             f"📍 {esc(job.location)}\n"
+            f"🎓 {esc(job.degree_label())}\n"
             f"📅 {esc(job.posted)} <i>({age_label})</i>"
             f"{summary_block}\n\n"
             f"🔗 <a href=\"{esc(job.url)}\">View Job</a>"
@@ -1289,9 +1478,11 @@ def main():
     # and send one summary instead of an alert per job.
     cold_start = not os.path.exists(SEEN_JOBS_FILE)
     seen = load_seen_jobs()
+    load_requirements_cache()
     all_jobs, failures, succeeded = run_all_scrapers()
 
     update_scraper_health(failures, succeeded)
+    save_requirements_cache()
 
     if "/list" in commands:
         send_list(all_jobs)

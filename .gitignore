@@ -14,4 +14,5 @@ seen_jobs.json
 telegram_offset.json
 notify_settings.json
 scraper_health.json
+requirements_cache.json
 heartbeat_workday.json

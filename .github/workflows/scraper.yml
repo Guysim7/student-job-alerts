@@ -45,6 +45,7 @@ jobs:
             telegram_offset.json
             notify_settings.json
             scraper_health.json
+            requirements_cache.json
           key: seen-jobs-main-${{ github.run_id }}
           restore-keys: |
             seen-jobs-main-
@@ -64,6 +65,7 @@ jobs:
             telegram_offset.json
             notify_settings.json
             scraper_health.json
+            requirements_cache.json
           key: seen-jobs-main-${{ github.run_id }}
 
       # GitHub disables scheduled workflows in public repos after 60 days without

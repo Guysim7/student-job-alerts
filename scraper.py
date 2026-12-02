@@ -39,7 +39,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 # ── Configuration ────────────────────────────────────────────────────────────
 
 # Keywords used to filter job titles for student-relevant roles.
-STUDENT_KEYWORDS = ["intern", "internship", "new grad", "entry level", "student", "graduate", "co-op", "coop"]
+STUDENT_KEYWORDS = ["intern", "internship", "new grad", "new college grad", "entry level", "student", "graduate", "co-op", "coop"]
 
 # Jobs whose titles contain any of these are excluded — they target PhD/MSc candidates,
 # not BSc students.

@@ -18,8 +18,13 @@ Runs every 20 minutes on GitHub Actions (GitHub's servers — no PC needed).
 | Palo Alto Networks (incl. CyberArk) | Workday API |
 | monday.com | Ashby API |
 
-Jobs are kept only if the title looks like a student role, is CS-relevant, isn't PhD/MSc-only,
-and is located in Israel. See the keyword lists at the top of `scraper.py`.
+Filtering (Israel only) happens in two stages — see the keyword lists at the top of `scraper.py`:
+
+1. **Title:** a student role (`student`, `intern`, `graduate`, …) and not PhD/MSc in the title.
+2. **Description:** the full job description is fetched (once per job, then cached) and the job is
+   skipped if the requirements mention only M.Sc/PhD, or if nothing in it is CS-related
+   (field of study such as computer science / software / EE / math, or programming skills).
+   The degree level found is shown in the alert (🎓).
 
 ## Telegram bot commands
 

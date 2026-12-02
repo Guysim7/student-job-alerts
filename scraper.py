@@ -1455,6 +1455,11 @@ def run_all_scrapers() -> tuple[list[Job], dict[str, str], list[str]]:
     for name, scraper in SCRAPERS.items():
         try:
             company_jobs = scraper()
+            # Some sites list one posting once per location (e.g. Apple) — keep one.
+            unique: dict[str, Job] = {}
+            for job in company_jobs:
+                unique.setdefault(job.job_id, job)
+            company_jobs = list(unique.values())
             print(f"[{name}] Found {len(company_jobs)} student role(s).")
             all_jobs.extend(company_jobs)
             succeeded.append(name)

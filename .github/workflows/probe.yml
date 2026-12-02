@@ -1,0 +1,18 @@
+name: Probe scrapers (temporary)
+on:
+  push:
+    branches: [claude/add-telegram-bot-commands-6NZle]
+    paths: [.github/workflows/probe.yml, .github/probe_runall.py, scraper.py]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: playwright install chromium --with-deps
+      - name: Probe all scrapers (no Telegram secrets)
+        run: python .github/probe_runall.py fetch_amazon_jobs fetch_microsoft_jobs fetch_apple_jobs fetch_checkpoint_jobs fetch_mobileye_jobs fetch_motorola_jobs fetch_monday_jobs fetch_cyberark_jobs fetch_nvidia_jobs fetch_intel_jobs fetch_google_jobs fetch_meta_jobs

@@ -4,8 +4,9 @@ student-job-alerts scraper
 Fetches student/intern job postings from top tech companies and
 reports any newly seen ones since the last run.
 
-Currently supported companies: Amazon, Microsoft, NVIDIA, Apple, Intel, Check Point, Mobileye, Motorola Solutions, monday.com, CyberArk, Google, Meta
-(Requires Playwright for: NVIDIA, Intel, Google, Meta; others: Cisco, IBM, Qualcomm)
+Currently supported companies: Amazon, Microsoft, Apple, Google, Meta, NVIDIA,
+Intel, Mobileye, Motorola Solutions, Palo Alto Networks (incl. CyberArk), monday.com.
+Only Meta needs Playwright (a real browser); everything else is plain HTTP.
 
 How it works:
   1. Each company has its own fetch function that returns a list of Job objects.
@@ -60,61 +61,77 @@ CS_KEYWORDS = [
 ]
 
 # Only jobs located in Israel will be reported.
-ISRAEL_KEYWORDS = ["israel", "tel aviv", "tel-aviv", "haifa", "jerusalem", "herzliya", "beer sheva", "petah tikva", "petah tiqwa", "rehovot", "ramat gan", "rishon", "yakum", "il,"]
+ISRAEL_KEYWORDS = ["israel", "tel aviv", "tel-aviv", "haifa", "jerusalem", "herzliya", "beer sheva", "petah tikva", "petah tiqwa", "rehovot", "ramat gan", "rishon", "yakum", "il,",
+                   "petah-tikva", "petach tikva", "yokneam", "raanana", "ra'anana", "netanya", "kiryat", "beer-sheva",
+                   "be'er sheva", "caesarea", "hod hasharon", "kfar saba", "modiin", "modi'in"]
 
-# File that persists job IDs we've already seen across runs.
-# On a self-hosted runner, SEEN_JOBS_FILE points to a path outside the
-# workspace so it survives git checkout on each run.
+# State files. In GitHub Actions these are carried between runs via actions/cache.
 SEEN_JOBS_FILE        = os.getenv("SEEN_JOBS_FILE", "seen_jobs.json")
 SEEN_JOBS_EXPIRY_DAYS = 90   # drop entries older than this from seen_jobs.json
 TELEGRAM_OFFSET_FILE  = os.getenv("TELEGRAM_OFFSET_FILE", "telegram_offset.json")
 NOTIFY_SETTINGS_FILE  = os.getenv("NOTIFY_SETTINGS_FILE", "notify_settings.json")
-HEARTBEAT_FILE        = os.getenv("HEARTBEAT_FILE", "heartbeat_workday.json")
+SCRAPER_HEALTH_FILE   = os.getenv("SCRAPER_HEALTH_FILE", "scraper_health.json")
 
 # Base URL used when building full links to Amazon job listings.
 AMAZON_BASE_URL = "https://www.amazon.jobs"
 
 # NVIDIA Workday API — base URL (location facet filter causes intermittent 400s so we
 # paginate all intern results and filter Israel client-side instead).
-NVIDIA_WORKDAY_URL = "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs"
-NVIDIA_WORKDAY_BASE_URL = "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite"
+# Workday career sites. All four expose the same public JSON API ("cxs"), which
+# answers direct requests even though the human-facing pages sit behind Cloudflare.
+WORKDAY_SITES = {
+    "NVIDIA": {
+        "api":  "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs",
+        "base": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite",
+        "id_prefix": "nvidia",
+    },
+    "Intel": {
+        "api":  "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs",
+        "base": "https://intel.wd1.myworkdayjobs.com/en-US/External",
+        "id_prefix": "intel",
+    },
+    "Motorola Solutions": {
+        "api":  "https://motorolasolutions.wd5.myworkdayjobs.com/wday/cxs/motorolasolutions/Careers/jobs",
+        "base": "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers",
+        "id_prefix": "motorola",
+    },
+    # CyberArk was acquired by Palo Alto Networks; its Israel roles are posted here now.
+    "Palo Alto Networks": {
+        "api":  "https://paloaltonetworks.wd5.myworkdayjobs.com/wday/cxs/paloaltonetworks/PANWExternalCareers/jobs",
+        "base": "https://paloaltonetworks.wd5.myworkdayjobs.com/en-US/PANWExternalCareers",
+        "id_prefix": "panw",
+    },
+}
 
-# Microsoft careers API — discovered by intercepting XHR calls on the careers page.
+# Microsoft careers API
 MICROSOFT_SEARCH_URL = "https://apply.careers.microsoft.com/api/pcsx/search"
 MICROSOFT_BASE_URL = "https://jobs.careers.microsoft.com"
 
-# Apple careers — SSR page with job data embedded in window.__staticRouterHydrationData.
-# Location code for Israel is "israel-ISR"; keyword search filters all job text.
+# Apple careers (server-side rendered — job data is embedded in the HTML)
 APPLE_SEARCH_URL = "https://jobs.apple.com/en-us/search?location=israel-ISR&search=intern"
 APPLE_BASE_URL   = "https://jobs.apple.com/en-us/details"
 
-# Intel careers — Workday API (no session/CSRF required, unlike NVIDIA).
-INTEL_WORKDAY_URL      = "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs"
-INTEL_WORKDAY_BASE_URL = "https://intel.wd1.myworkdayjobs.com/en-US/External"
+# Mobileye — Lever (EU instance), public postings API
+MOBILEYE_API_URL = "https://api.eu.lever.co/v0/postings/mobileye?mode=json"
 
-# Check Point careers — SmartRecruiters public REST API.
-CHECKPOINT_API_URL  = "https://api.smartrecruiters.com/v1/companies/checkpointsoftwaretechnologies/postings"
-CHECKPOINT_BASE_URL = "https://jobs.smartrecruiters.com/CheckPointSoftwareTechnologies"
+# monday.com — Ashby, public job-board API
+MONDAY_ASHBY_URL = "https://api.ashbyhq.com/posting-api/job-board/monday.com"
 
-# Mobileye careers — public JSON API (no auth, returns all jobs in one request).
-MOBILEYE_API_URL = "https://careers-api.mbly.co/jobs"
+# Google careers (server-side rendered — job data is embedded in the HTML)
+GOOGLE_SEARCH_URL = "https://www.google.com/about/careers/applications/jobs/results/"
+GOOGLE_JOB_URL    = "https://www.google.com/about/careers/applications/jobs/results/{id}"
 
-# Motorola Solutions careers — Workday API (direct POST, no Playwright needed).
-# Israel country facet ID taken from the API's facets response (stable Workday UUID).
-MOTOROLA_WORKDAY_URL      = "https://motorolasolutions.wd5.myworkdayjobs.com/wday/cxs/motorolasolutions/Careers/jobs"
-MOTOROLA_WORKDAY_BASE_URL = "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers"
-MOTOROLA_ISRAEL_FACET_ID  = "084562884af243748dad7c84c304d89a"
+# Meta careers (client-side GraphQL — needs a real browser via Playwright)
+META_PAGE_URL = "https://www.metacareers.com/jobsearch/?offices[0]=Israel"
 
-# monday.com careers — Comeet API (public, token embedded in their careers page).
-MONDAY_COMEET_URL   = "https://www.comeet.co/careers-api/2.0/company/41.00B/positions"
-MONDAY_COMEET_TOKEN = "14B52C52C67790D3E1296BA37C20"
-
-# CyberArk careers — SmartRecruiters public REST API (same pattern as Check Point).
-CYBERARK_API_URL  = "https://api.smartrecruiters.com/v1/companies/Cyberark1/postings"
-CYBERARK_BASE_URL = "https://jobs.smartrecruiters.com/CyberArk"
+# A scraper that fails this many runs in a row (≈ hours, at the hourly schedule)
+# triggers a one-time Telegram warning, and a follow-up when it recovers.
+SCRAPER_FAILURE_ALERT_THRESHOLD = 6
 
 
-# ── Data model ───────────────────────────────────────────────────────────────
+class ScraperError(Exception):
+    """Raised when a scraper can't reach or parse its source (as opposed to finding 0 jobs)."""
+
 
 class Job:
     """Represents a single job posting."""
@@ -253,14 +270,12 @@ def fetch_amazon_jobs() -> list[Job]:
         response = requests.get(url, headers=headers, timeout=10, impersonate="chrome")
         response.raise_for_status()
     except Exception as e:
-        print(f"[Amazon] Request failed: {e}")
-        return []
+        raise ScraperError(f"[Amazon] Request failed: {e}")
 
     try:
         data = response.json()
     except Exception as e:
-        print(f"[Amazon] Failed to parse response: {e}")
-        return []
+        raise ScraperError(f"[Amazon] Failed to parse response: {e}")
     raw_jobs = data.get("jobs", [])
     jobs     = []
 
@@ -363,14 +378,12 @@ def fetch_microsoft_jobs() -> list[Job]:
         )
         response.raise_for_status()
     except Exception as e:
-        print(f"[Microsoft] Request failed: {e}")
-        return []
+        raise ScraperError(f"[Microsoft] Request failed: {e}")
 
     try:
         positions = response.json().get("data", {}).get("positions", [])
     except Exception as e:
-        print(f"[Microsoft] Failed to parse response: {e}")
-        return []
+        raise ScraperError(f"[Microsoft] Failed to parse response: {e}")
     jobs = []
 
     for item in positions:
@@ -427,8 +440,7 @@ def fetch_apple_jobs() -> list[Job]:
         )
         response.raise_for_status()
     except Exception as e:
-        print(f"[Apple] Request failed: {e}")
-        return []
+        raise ScraperError(f"[Apple] Request failed: {e}")
 
     # Extract the SSR hydration JSON from the page HTML.
     # Apple embeds all page data as: window.__staticRouterHydrationData = JSON.parse("...");
@@ -438,8 +450,7 @@ def fetch_apple_jobs() -> list[Job]:
         _re.DOTALL,
     )
     if not m:
-        print("[Apple] Could not find hydration data in page HTML.")
-        return []
+        raise ScraperError("[Apple] Could not find hydration data in page HTML — layout changed?")
 
     # The JSON is double-encoded (a JSON string containing escaped JSON).
     # Decode the outer string escaping first, then parse the inner JSON.
@@ -448,8 +459,7 @@ def fetch_apple_jobs() -> list[Job]:
         decoded = raw.encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
         data = json.loads(decoded)
     except Exception as e:
-        print(f"[Apple] Failed to parse hydration JSON: {e}")
-        return []
+        raise ScraperError(f"[Apple] Failed to parse hydration JSON: {e}")
 
     raw_jobs = data.get("loaderData", {}).get("search", {}).get("searchResults", [])
     jobs = []
@@ -486,655 +496,254 @@ def fetch_apple_jobs() -> list[Job]:
     return jobs
 
 
-def _find_workday_israel_facet(api_responses: list[dict], label: str) -> str:
+def _workday_post(api_url: str, label: str, body: dict) -> dict:
+    try:
+        response = requests.post(api_url, json=body, impersonate="chrome", timeout=20)
+        response.raise_for_status()
+        return response.json()
+    except Exception as e:
+        raise ScraperError(f"[{label}] Workday request failed: {e}")
+
+
+def _workday_israel_facet(facets: list[dict]) -> tuple[str, list[str]]:
     """
-    Search captured Workday API responses for the Israel location facet ID.
+    Find the Israel location filter in a Workday `facets` response.
 
-    Workday embeds location facet IDs in the API response's `facets` array.
-    The exact field names vary by Workday version, so we try several variants.
+    Workday nests location facets under a "locationMainGroup" parent. Sites
+    differ in which children they expose: a country-level facet
+    (locationCountry / locationHierarchy1) or only per-city "locations". We
+    prefer a country-level facet and fall back to all Israeli city IDs.
 
-    Returns the facet ID string (a long hex or UUID) if found, else empty string.
+    Returns (facet_parameter, [ids]) or ("", []) if Israel isn't listed.
     """
-    import json as _json
+    found: dict[str, list[str]] = {}
+    for facet in facets:
+        for value in facet.get("values") or []:
+            if isinstance(value.get("values"), list):          # nested group
+                param, entries = value.get("facetParameter", ""), value["values"]
+            else:
+                param, entries = facet.get("facetParameter", ""), [value]
+            for entry in entries:
+                if "israel" in str(entry.get("descriptor", "")).lower() and entry.get("id"):
+                    found.setdefault(param, []).append(entry["id"])
 
-    for data in api_responses:
-        for facet in data.get("facets", []):
-            values = facet.get("facetValues") or facet.get("values") or []
-            for entry in values:
-                descriptor = (
-                    entry.get("value", "")
-                    or entry.get("descriptor", "")
-                    or entry.get("label", "")
-                )
-                if "israel" in descriptor.lower():
-                    facet_id = (
-                        entry.get("facetParameter", "")
-                        or entry.get("id", "")
-                        or entry.get("facetValue", "")
-                    )
-                    print(f"[{label}] Found Israel facet: {descriptor!r} → {facet_id!r}")
-                    return facet_id
-
-    # Nothing found — dump a sample so we can adapt if Workday changes its schema
-    for data in api_responses:
-        if data.get("facets"):
-            sample = _json.dumps(data["facets"][:2], indent=2)[:600]
-            print(f"[{label}] Israel facet not found. Facet sample:\n{sample}")
-            break
-    else:
-        print(f"[{label}] No facets returned in API response")
-
-    return ""
+    for preferred in ("locationCountry", "locationHierarchy1"):
+        if preferred in found:
+            return preferred, found[preferred]
+    if "locations" in found:
+        return "locations", found["locations"]
+    if found:
+        return next(iter(found.items()))
+    return "", []
 
 
-def _workday_playwright_fetch(
-    page_url: str,
-    api_url: str,
-    base_url: str,
-    label: str,
-    id_prefix: str,
-) -> list[Job]:
+def _workday_fetch(label: str) -> list[Job]:
     """
-    Fetch Workday jobs by intercepting the API responses the page makes itself.
+    Fetch all Israel postings from a Workday site and keep the student roles.
 
-    Phase 1 — navigate to ?q=intern and capture the API response to extract
-    the Israel location facet ID from the returned `facets` array.
-
-    Phase 2 — navigate to ?q=intern&locations=<israel_facet_id> so Workday's
-    own JavaScript fires a pre-filtered API request returning only Israel jobs.
-    This avoids the 20-result-per-page limit when there are hundreds of global
-    results and only a handful in Israel.
-
-    Falls back to phase 1 results if the Israel facet ID cannot be found.
+    1. POST with no filters to read the facet list and find Israel's ID(s).
+    2. POST again filtered to Israel, paging 20 at a time (Workday's max).
+       Israel-only volume is small enough (a few hundred at most) to fetch in
+       full, then filter titles locally — Workday's searchText also matches
+       descriptions, so "intern" returns many senior roles anyway.
     """
-    from playwright.sync_api import sync_playwright
+    site = WORKDAY_SITES[label]
+    api_url = site["api"]
 
-    phase = [1]   # mutable reference shared with the closure
-    phase1: list[dict] = []
-    phase2: list[dict] = []
-
-    # Extract the domain (e.g. "nvidia.wd5.myworkdayjobs.com") for loose matching
-    # in case Workday changes the /wday/cxs/ path in the future.
-    from urllib.parse import urlparse as _urlparse
-    api_domain = _urlparse(api_url).netloc  # e.g. "nvidia.wd5.myworkdayjobs.com"
-    unmatched_workday_urls: list[str] = []
-
-    def _make_handler():
-        def on_response(response):
-            url = response.url
-            if response.status == 200:
-                if api_url in url:
-                    try:
-                        data = response.json()
-                        if phase[0] == 1:
-                            phase1.append(data)
-                        else:
-                            phase2.append(data)
-                    except Exception:
-                        pass
-                elif api_domain in url and "/wday/" in url and url not in unmatched_workday_urls:
-                    # Capture near-miss Workday API URLs for diagnostics
-                    unmatched_workday_urls.append(url)
-        return on_response
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-        context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-            )
-        )
-        page = context.new_page()
-        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
-        page.on("response", _make_handler())
-
-        # Phase 1: load the search page with no keyword filter so all job categories
-        # (intern, graduate, co-op, student) appear in the facets.
-        try:
-            page.goto(page_url, wait_until="networkidle", timeout=30000)
-        except Exception as e:
-            print(f"[{label}] Page load failed: {e}")
-            context.close()
-            browser.close()
-            return []
-
-        if not phase1 and unmatched_workday_urls:
-            print(f"[{label}] WARNING: API URL may have changed. Expected: {api_url}")
-            print(f"[{label}] Observed Workday URLs: {unmatched_workday_urls[:3]}")
-
-        israel_facet_id = _find_workday_israel_facet(phase1, label)
-
-        # Phase 2: reload with only the Israel location filter — no keyword query so
-        # graduate/co-op/student roles aren't excluded at the search level.
-        if israel_facet_id:
-            phase[0] = 2
-            try:
-                page.goto(
-                    f"{page_url}?locations={israel_facet_id}",
-                    wait_until="networkidle",
-                    timeout=30000,
-                )
-            except Exception as e:
-                print(f"[{label}] Israel-filtered page load failed: {e}")
-
-        context.close()
-        browser.close()
-
-    # Prefer the Israel-filtered phase 2 results; fall back to phase 1
-    using_israel_filter = bool(israel_facet_id and phase2)
-    raw_responses = phase2 if using_israel_filter else phase1
-
-    raw_jobs: list[dict] = []
-    for resp_data in raw_responses:
-        raw_jobs.extend(resp_data.get("jobPostings", []))
-
-    if not raw_jobs:
-        print(f"[{label}] No API responses captured")
+    first = _workday_post(api_url, label, {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""})
+    param, ids = _workday_israel_facet(first.get("facets", []))
+    if not ids:
+        print(f"[{label}] No Israel location facet found — no Israel postings right now?")
         return []
 
-    total_api = max((d.get("total", 0) for d in raw_responses), default=0)
-    print(f"[{label}] Captured {len(raw_jobs)} jobs from API (total reported: {total_api}, israel_filter={using_israel_filter})")
+    postings: list[dict] = []
+    total, offset = None, 0
+    while total is None or offset < min(total, 1000):
+        page = _workday_post(api_url, label, {
+            "appliedFacets": {param: ids}, "limit": 20, "offset": offset, "searchText": "",
+        })
+        if total is None:
+            total = page.get("total", 0)   # only reliable on the first page
+        batch = page.get("jobPostings", [])
+        if not batch:
+            break
+        postings.extend(batch)
+        offset += len(batch)
+        time.sleep(0.3)
+
+    print(f"[{label}] {len(postings)} Israel posting(s) (facet {param}).")
 
     jobs = []
-    for item in raw_jobs:
-        loc = item.get("locationsText", "")
-
-        # If Workday already filtered to Israel via facet, skip the location string
-        # check — it would drop jobs in cities not in ISRAEL_KEYWORDS (e.g. Petah Tikva).
-        # For phase 1 (global results), still check to avoid non-Israel roles.
-        if not using_israel_filter and not any(kw in loc.lower() for kw in ISRAEL_KEYWORDS):
-            continue
-
-        job_id = item.get("bulletFields", [""])[0] or item.get("externalPath", "")
+    for item in postings:
+        path = item.get("externalPath", "")
+        fields = item.get("bulletFields") or []
+        req_id = fields[-1] if fields else path   # Motorola puts location first, ID last
         job = Job(
-            job_id   = f"{id_prefix}_{job_id}",
+            job_id   = f"{site['id_prefix']}_{req_id}",
             title    = item.get("title", ""),
             company  = label,
-            location = loc,
-            url      = base_url + item.get("externalPath", ""),
+            location = item.get("locationsText", "") or "Israel",
+            url      = site["base"] + path,
             posted   = item.get("postedOn", ""),
         )
         if job.is_student_role() and job.is_bsc_level():
             jobs.append(job)
-        else:
-            print(f"[{label}] Skipped (filter): {job.title!r} @ {loc!r}")
-
     return jobs
+
+
+def fetch_nvidia_jobs() -> list[Job]:
+    return _workday_fetch("NVIDIA")
 
 
 def fetch_intel_jobs() -> list[Job]:
-    """Fetch Intel intern jobs from Workday using Playwright to bypass Cloudflare."""
-    return _workday_playwright_fetch(
-        page_url  = "https://intel.wd1.myworkdayjobs.com/External",
-        api_url   = INTEL_WORKDAY_URL,
-        base_url  = INTEL_WORKDAY_BASE_URL,
-        label     = "Intel",
-        id_prefix = "intel",
-    )
+    return _workday_fetch("Intel")
 
 
-def fetch_checkpoint_jobs() -> list[Job]:
-    """
-    Fetch student / intern job postings from Check Point's SmartRecruiters board.
+def fetch_motorola_jobs() -> list[Job]:
+    return _workday_fetch("Motorola Solutions")
 
-    Check Point uses SmartRecruiters as their ATS. The public API requires no
-    authentication and returns JSON with full location and date information.
 
-    Israel is identified by location.country == "IL". The releasedDate field
-    is ISO 8601 (e.g. "2025-01-15T10:00:00.000Z"); we slice to "YYYY-MM-DD"
-    which age_in_days() already handles.
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
-    """
-    raw_jobs: list[dict] = []
-    offset, limit = 0, 100
-
-    while True:
-        try:
-            response = requests.get(
-                CHECKPOINT_API_URL,
-                params={"limit": limit, "offset": offset},
-                impersonate="chrome",
-                timeout=15,
-            )
-            response.raise_for_status()
-        except Exception as e:
-            print(f"[Check Point] Request failed: {e}")
-            break
-
-        data  = response.json()
-        total = data.get("totalFound", 0)
-        page  = data.get("content", [])
-        if not page:
-            break
-        raw_jobs.extend(page)
-        offset += len(page)
-        if offset >= total:
-            break
-        time.sleep(0.5)
-
-    jobs = []
-    for item in raw_jobs:
-        loc_obj  = item.get("location", {})
-        country  = loc_obj.get("country", "")
-        city     = loc_obj.get("city", "")
-        location = ", ".join(filter(None, [city, country]))
-
-        if country.lower() != "il" and not any(kw in location.lower() for kw in ISRAEL_KEYWORDS):
-            continue
-
-        released = item.get("releasedDate", "")
-        posted   = released[:10] if released else ""   # "2025-01-15T..." → "2025-01-15"
-        job_id   = item.get("id", "")
-
-        job = Job(
-            job_id   = f"checkpoint_{job_id}",
-            title    = item.get("name", ""),
-            company  = "Check Point",
-            location = location,
-            url      = f"{CHECKPOINT_BASE_URL}/{job_id}",
-            posted   = posted,
-        )
-        if job.is_student_role() and job.is_bsc_level():
-            jobs.append(job)
-
-    return jobs
+def fetch_paloalto_jobs() -> list[Job]:
+    """Palo Alto Networks — includes former CyberArk roles after the acquisition."""
+    return _workday_fetch("Palo Alto Networks")
 
 
 def fetch_mobileye_jobs() -> list[Job]:
     """
-    Fetch job postings from Mobileye's public careers API.
+    Fetch Mobileye postings from their Lever job board (EU instance).
 
-    Mobileye exposes a flat JSON array at careers-api.mbly.co/jobs with no
-    authentication. One request returns all ~130 listings; ~120 are in Israel.
-    The applyUrl points to their Lever-hosted application page.
-
-    createdAt is a Unix timestamp in milliseconds; we convert to YYYY-MM-DD
-    for compatibility with age_in_days().
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
+    One request returns every posting. createdAt is a Unix timestamp in ms.
     """
     try:
-        response = requests.get(MOBILEYE_API_URL, impersonate="chrome", timeout=15)
+        response = requests.get(MOBILEYE_API_URL, impersonate="chrome", timeout=20)
         response.raise_for_status()
-    except Exception as e:
-        print(f"[Mobileye] Request failed: {e}")
-        return []
-
-    try:
         raw = response.json()
     except Exception as e:
-        print(f"[Mobileye] Failed to parse response: {e}")
-        return []
+        raise ScraperError(f"[Mobileye] Request failed: {e}")
+
     jobs = []
     for item in raw:
-        categories = item.get("categories", {})
-        location   = categories.get("location", "")
-
+        categories = item.get("categories", {}) or {}
+        locations  = categories.get("allLocations") or [categories.get("location", "")]
+        location   = ", ".join(filter(None, locations))
         if not any(kw in location.lower() for kw in ISRAEL_KEYWORDS):
             continue
 
         created_ms = item.get("createdAt", 0)
         posted     = datetime.fromtimestamp(created_ms / 1000).strftime("%Y-%m-%d") if created_ms else ""
-
-        raw_desc = item.get("descriptionBodyPlain", "")
-        summary  = raw_desc[:400] + "…" if len(raw_desc) > 400 else raw_desc
+        desc       = item.get("descriptionPlain", "") or ""
 
         job = Job(
             job_id   = f"mobileye_{item.get('id', '')}",
             title    = item.get("text", ""),
             company  = "Mobileye",
             location = location,
-            url      = item.get("applyUrl", ""),
+            url      = item.get("hostedUrl", "") or item.get("applyUrl", ""),
             posted   = posted,
-            summary  = summary,
+            summary  = desc[:400] + "…" if len(desc) > 400 else desc,
         )
         if job.is_student_role() and job.is_bsc_level():
             jobs.append(job)
-
-    return jobs
-
-
-def fetch_motorola_jobs() -> list[Job]:
-    """
-    Fetch Motorola Solutions intern jobs from Workday via direct POST API.
-
-    Motorola's Workday instance does not require Playwright — the API responds
-    to direct curl_cffi requests. We pre-filter to Israel using the country
-    facet ID discovered from the API's facets response (stable Workday UUID).
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
-    """
-    try:
-        response = requests.post(
-            MOTOROLA_WORKDAY_URL,
-            json={
-                "searchText": "intern",
-                "limit": 50,
-                "offset": 0,
-                "appliedFacets": {"locationCountry": [MOTOROLA_ISRAEL_FACET_ID]},
-            },
-            impersonate="chrome",
-            timeout=15,
-        )
-        response.raise_for_status()
-    except Exception as e:
-        print(f"[Motorola] Request failed: {e}")
-        return []
-
-    try:
-        data = response.json()
-    except Exception as e:
-        print(f"[Motorola] Failed to parse response: {e}")
-        return []
-
-    jobs = []
-    for item in data.get("jobPostings", []):
-        loc = item.get("locationsText", "")
-        fields = item.get("bulletFields", [])
-        job_id = fields[1] if len(fields) > 1 else item.get("externalPath", "")
-        job = Job(
-            job_id   = f"motorola_{job_id}",
-            title    = item.get("title", ""),
-            company  = "Motorola Solutions",
-            location = loc,
-            url      = MOTOROLA_WORKDAY_BASE_URL + item.get("externalPath", ""),
-            posted   = item.get("postedOn", ""),
-        )
-        if job.is_student_role() and job.is_bsc_level():
-            jobs.append(job)
-
     return jobs
 
 
 def fetch_monday_jobs() -> list[Job]:
-    """
-    Fetch monday.com intern jobs from their Comeet careers API.
-
-    monday.com uses Comeet as their ATS. The API endpoint and token are
-    embedded in their public careers page and are stable (job board tokens,
-    not user session tokens).
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
-    """
+    """Fetch monday.com postings from their Ashby job board."""
     try:
-        response = requests.get(
-            MONDAY_COMEET_URL,
-            params={"token": MONDAY_COMEET_TOKEN},
-            impersonate="chrome",
-            timeout=15,
-        )
+        response = requests.get(MONDAY_ASHBY_URL, impersonate="chrome", timeout=20)
         response.raise_for_status()
+        raw = response.json().get("jobs", [])
     except Exception as e:
-        print(f"[monday.com] Request failed: {e}")
-        return []
-
-    try:
-        raw = response.json()
-    except Exception as e:
-        print(f"[monday.com] Failed to parse response: {e}")
-        return []
+        raise ScraperError(f"[monday.com] Request failed: {e}")
 
     jobs = []
     for item in raw:
-        loc_obj = item.get("location", {})
-        country  = (loc_obj.get("country", "") if isinstance(loc_obj, dict) else "").lower()
-        city     = loc_obj.get("city", "")      if isinstance(loc_obj, dict) else ""
-        loc_name = loc_obj.get("name", "")      if isinstance(loc_obj, dict) else str(loc_obj)
-        location = city or loc_name
-
-        if country != "il" and not any(kw in location.lower() for kw in ISRAEL_KEYWORDS):
+        if not item.get("isListed", True):
+            continue
+        country = (((item.get("address") or {}).get("postalAddress") or {}).get("addressCountry") or "")
+        locs = [item.get("location", "")] + [l.get("location", "") for l in item.get("secondaryLocations") or []]
+        location = ", ".join(filter(None, locs))
+        if country.lower() != "israel" and not any(kw in location.lower() for kw in ISRAEL_KEYWORDS):
             continue
 
-        uid     = item.get("uid", "")
-        url     = item.get("url_active_page", "") or item.get("url_comeet_hosted_page", "")
-        updated = item.get("time_updated", 0)
-        posted  = datetime.fromtimestamp(updated).strftime("%Y-%m-%d") if updated else ""
-
         job = Job(
-            job_id   = f"monday_{uid}",
-            title    = item.get("name", ""),
+            job_id   = f"monday_{item.get('id', '')}",
+            title    = item.get("title", ""),
             company  = "monday.com",
-            location = location,
-            url      = url,
-            posted   = posted,
+            location = location or "Israel",
+            url      = item.get("jobUrl", ""),
+            posted   = (item.get("publishedAt") or "")[:10],
         )
         if job.is_student_role() and job.is_bsc_level():
             jobs.append(job)
-
     return jobs
-
-
-def fetch_cyberark_jobs() -> list[Job]:
-    """
-    Fetch CyberArk intern jobs from SmartRecruiters (same pattern as Check Point).
-
-    CyberArk's SmartRecruiters company slug is 'Cyberark1'. Pagination uses
-    the same offset/totalFound approach as the Check Point scraper.
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
-    """
-    raw_jobs: list[dict] = []
-    offset, limit = 0, 100
-
-    while True:
-        try:
-            response = requests.get(
-                CYBERARK_API_URL,
-                params={"limit": limit, "offset": offset},
-                impersonate="chrome",
-                timeout=15,
-            )
-            response.raise_for_status()
-        except Exception as e:
-            print(f"[CyberArk] Request failed: {e}")
-            break
-
-        data  = response.json()
-        total = data.get("totalFound", 0)
-        page  = data.get("content", [])
-        if not page:
-            break
-        raw_jobs.extend(page)
-        offset += len(page)
-        if offset >= total:
-            break
-        time.sleep(0.5)
-
-    jobs = []
-    for item in raw_jobs:
-        loc_obj  = item.get("location", {})
-        country  = loc_obj.get("country", "")
-        city     = loc_obj.get("city", "")
-        location = ", ".join(filter(None, [city, country]))
-
-        if country.lower() != "il" and not any(kw in location.lower() for kw in ISRAEL_KEYWORDS):
-            continue
-
-        released = item.get("releasedDate", "")
-        posted   = released[:10] if released else ""
-        job_id   = item.get("id", "")
-
-        job = Job(
-            job_id   = f"cyberark_{job_id}",
-            title    = item.get("name", ""),
-            company  = "CyberArk",
-            location = location,
-            url      = f"{CYBERARK_BASE_URL}/{job_id}",
-            posted   = posted,
-        )
-        if job.is_student_role() and job.is_bsc_level():
-            jobs.append(job)
-
-    return jobs
-
-
-def fetch_nvidia_jobs() -> list[Job]:
-    """Fetch NVIDIA intern jobs from Workday using Playwright to bypass Cloudflare."""
-    return _workday_playwright_fetch(
-        page_url  = "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite",
-        api_url   = NVIDIA_WORKDAY_URL,
-        base_url  = NVIDIA_WORKDAY_BASE_URL,
-        label     = "NVIDIA",
-        id_prefix = "nvidia",
-    )
 
 
 def fetch_google_jobs() -> list[Job]:
     """
-    Fetch Google intern jobs in Israel using Playwright response interception.
+    Fetch Google intern postings in Israel.
 
-    Google's careers site is fully client-side rendered and uses a batchexecute
-    RPC mechanism that requires XSRF tokens and session cookies — impossible to
-    replicate with curl. Instead, we navigate to the pre-filtered URL and
-    intercept the XHR responses that the page fires itself.
-
-    The pre-filtered URL restricts results to Israel + INTERN employment type,
-    so the first page of results is already scoped to what we want.
+    The careers site renders results server-side and embeds them in the HTML
+    as AF_initDataCallback({key: 'ds:1', data: [...]}). The data is
+    [jobs, null, total, page_size]; each job is a positional array:
+      [0] id  [1] title  [4] [null, qualifications_html]  [9] locations
+    where each location is [display_name, [address], city, ..., country_code].
     """
-    from playwright.sync_api import sync_playwright
-    import json as _json
     import re as _re
 
-    GOOGLE_PAGE_URL  = "https://careers.google.com/jobs/results/?q=intern&location=Israel&employment_type=INTERN"
-    GOOGLE_BASE_URL  = "https://careers.google.com"
-    GOOGLE_XHR_HINT  = "careers.google.com"   # filter for responses from this domain
-
-    captured: list[tuple[str, str]] = []   # (url, text)
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-        context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    jobs: list[Job] = []
+    page, total = 1, None
+    while page <= 10:
+        try:
+            response = requests.get(
+                GOOGLE_SEARCH_URL,
+                params={"location": "Israel", "target_level": "INTERN_AND_APPRENTICE", "page": page},
+                impersonate="chrome",
+                timeout=20,
             )
-        )
-        page = context.new_page()
-        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
-
-        def on_response(response):
-            url = response.url
-            if GOOGLE_XHR_HINT in url and response.status == 200:
-                ct = response.headers.get("content-type", "")
-                if "json" in ct or "batchexecute" in url or "/_/" in url:
-                    try:
-                        text = response.text()
-                        if len(text) > 100:
-                            captured.append((url, text))
-                    except Exception:
-                        pass
-
-        page.on("response", on_response)
-
-        try:
-            page.goto(GOOGLE_PAGE_URL, wait_until="networkidle", timeout=30000)
+            response.raise_for_status()
         except Exception as e:
-            print(f"[Google] Page load failed: {e}")
-            context.close()
-            browser.close()
-            return []
+            raise ScraperError(f"[Google] Request failed: {e}")
 
-        context.close()
-        browser.close()
-
-    if not captured:
-        print("[Google] No XHR responses captured")
-        return []
-
-    print(f"[Google] Captured {len(captured)} responses")
-
-    jobs = []
-    for url, text in captured:
-        print(f"[Google] Response from {url[:100]} ({len(text)} bytes)")
-
-        # Google batchexecute responses start with )]}'\n — strip and parse
-        clean = text
-        if clean.startswith(")]}'"):
-            clean = clean[4:].lstrip("\n")
-
+        m = _re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel: \{\}\}\);</script>",
+                       response.text, _re.S)
+        if not m:
+            raise ScraperError("[Google] Job data (ds:1) not found in page — layout changed?")
         try:
-            outer = _json.loads(clean)
-        except Exception:
-            # Sometimes it's a chunked stream — try to find the JSON array
-            m = _re.search(r'(\[\[.*\]\])', clean, _re.DOTALL)
-            if not m:
-                print(f"[Google] Could not parse response from {url[:80]}")
-                continue
+            data = json.loads(m.group(1))
+        except Exception as e:
+            raise ScraperError(f"[Google] Failed to parse job data: {e}")
+
+        entries = data[0] or []
+        total   = data[2] if len(data) > 2 and isinstance(data[2], int) else len(entries)
+
+        for entry in entries:
             try:
-                outer = _json.loads(m.group(1))
-            except Exception as e:
-                print(f"[Google] Parse failed: {e}")
+                job_id, title = entry[0], entry[1]
+                locations = entry[9] or []
+                location  = "; ".join(loc[0] for loc in locations if loc and loc[0])
+                quals     = (entry[4] or [None, ""])[1] or ""
+            except (IndexError, TypeError) as e:
+                print(f"[Google] Skipping unparseable entry: {e}")
                 continue
-
-        # Walk the nested structure to find job arrays
-        # batchexecute wraps: [[["rpcid", "json_string", null, null]]]
-        raw_job_data = None
-        def find_job_list(node, depth=0):
-            nonlocal raw_job_data
-            if depth > 6 or raw_job_data is not None:
-                return
-            if isinstance(node, list):
-                for item in node:
-                    find_job_list(item, depth + 1)
-            elif isinstance(node, str) and len(node) > 200:
-                try:
-                    parsed = _json.loads(node)
-                    if isinstance(parsed, list) and len(parsed) > 0:
-                        # Check if it looks like a list of job objects
-                        first = parsed[0] if parsed else None
-                        if isinstance(first, list) and len(first) > 5:
-                            raw_job_data = parsed
-                except Exception:
-                    pass
-
-        find_job_list(outer)
-
-        if raw_job_data is None:
-            print(f"[Google] Could not locate job list in response. Sample: {repr(text[:300])}")
-            continue
-
-        print(f"[Google] Found {len(raw_job_data)} raw job entries")
-
-        for entry in raw_job_data:
-            if not isinstance(entry, list) or len(entry) < 10:
-                continue
-            # Google job array fields (positional, may shift — log if parsing fails)
-            try:
-                title    = entry[0] if isinstance(entry[0], str) else ""
-                location = entry[2] if isinstance(entry[2], str) else ""
-                dates    = entry[7] if isinstance(entry[7], list) else []
-                job_key  = entry[9] if isinstance(entry[9], str) else ""
-                url_path = next((x for x in entry if isinstance(x, str) and x.startswith("/jobs/results/")), "")
-                url      = GOOGLE_BASE_URL + url_path if url_path else ""
-                posted   = dates[0] if dates else ""
-            except Exception as e:
-                print(f"[Google] Entry parse error: {e} — entry[:5]={entry[:5]}")
-                continue
-
+            summary = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", quals)).strip()
             job = Job(
-                job_id   = f"google_{job_key}",
+                job_id   = f"google_{job_id}",
                 title    = title,
                 company  = "Google",
                 location = location,
-                url      = url,
-                posted   = posted,
+                url      = GOOGLE_JOB_URL.format(id=job_id),
+                summary  = summary[:400],
             )
             if job.is_student_role() and job.is_in_israel() and job.is_bsc_level():
                 jobs.append(job)
 
+        if not entries or page * max(len(entries), 1) >= total:
+            break
+        page += 1
+        time.sleep(0.5)
+
+    print(f"[Google] {total} intern posting(s) in Israel before BSc/CS filtering.")
     return jobs
 
 
@@ -1150,8 +759,7 @@ def fetch_meta_jobs() -> list[Job]:
     from playwright.sync_api import sync_playwright
     import json as _json
 
-    META_PAGE_URL = "https://www.metacareers.com/jobs?q=intern&offices[0]=Israel"
-    META_GQL_HINT = "metacareers.com"
+    META_GQL_HINT = "metacareers.com/graphql"
 
     captured: list[tuple[str, str]] = []
 
@@ -1172,31 +780,28 @@ def fetch_meta_jobs() -> list[Job]:
         def on_response(response):
             url = response.url
             if META_GQL_HINT in url and response.status == 200:
-                ct = response.headers.get("content-type", "")
-                if "json" in ct or "graphql" in url or "/api/" in url:
-                    try:
-                        text = response.text()
-                        if "title" in text.lower() and len(text) > 200:
-                            captured.append((url, text))
-                    except Exception:
-                        pass
+                try:
+                    text = response.text()
+                    if "job_search" in text:
+                        captured.append((url, text))
+                except Exception:
+                    pass
 
         page.on("response", on_response)
 
         try:
-            page.goto(META_PAGE_URL, wait_until="networkidle", timeout=30000)
+            page.goto(META_PAGE_URL, wait_until="load", timeout=45000)
+            page.wait_for_timeout(8000)   # let the GraphQL search requests finish
         except Exception as e:
-            print(f"[Meta] Page load failed: {e}")
             context.close()
             browser.close()
-            return []
+            raise ScraperError(f"[Meta] Page load failed: {e}")
 
         context.close()
         browser.close()
 
     if not captured:
-        print("[Meta] No API responses captured")
-        return []
+        raise ScraperError("[Meta] No job-search GraphQL responses captured — page changed?")
 
     print(f"[Meta] Captured {len(captured)} responses")
 
@@ -1210,14 +815,19 @@ def fetch_meta_jobs() -> list[Job]:
             print(f"[Meta] JSON parse failed: {e}. Sample: {repr(text[:200])}")
             continue
 
-        # Navigate the GraphQL response structure
-        # Expected: data.job_search.results or data.data.job_search.results
-        search = (
-            data.get("data", {}).get("job_search", {})
-            or data.get("job_search", {})
-        )
-        results = search.get("results") or search.get("jobs") or []
+        # Search results live in data.job_search_with_featured_jobs_v2.all_jobs.
+        # Ignore "featured_jobs" — those are global promos, not search results.
+        payload = data.get("data", {}) if isinstance(data, dict) else {}
+        search  = payload.get("job_search_with_featured_jobs_v2") or payload.get("job_search") or {}
+        if "all_jobs" in search or "job_count" in search:
+            results = search.get("all_jobs") or []
+            if not results:
+                continue
+        else:
+            results = search.get("results") or search.get("jobs") or []
 
+        if not results and "job_search_filters" in payload:
+            continue
         if not results:
             # Try to find any list with job-like objects
             def find_results(node, depth=0):
@@ -1244,9 +854,10 @@ def fetch_meta_jobs() -> list[Job]:
                 continue
 
             title    = item.get("title", "")
+            locs     = item.get("locations")
             location = (
                 item.get("location", "")
-                or item.get("locations", [""])[0]
+                or (", ".join(locs) if isinstance(locs, list) else "")
                 or item.get("city", "")
             )
             if isinstance(location, dict):
@@ -1526,109 +1137,99 @@ def send_weekly_digest(all_jobs: list[Job]) -> None:
     send_telegram_message("\n".join(lines), silent=True)
 
 
-# ── Workday runner heartbeat ──────────────────────────────────────────────────
+# ── Scraper health ───────────────────────────────────────────────────────────
 
-def save_workday_heartbeat() -> None:
-    """Write a timestamp file so the main job can detect if the runner goes offline."""
-    with open(HEARTBEAT_FILE, "w") as f:
-        json.dump({"timestamp": datetime.utcnow().isoformat()}, f)
-    print(f"[Heartbeat] Saved at {datetime.utcnow().isoformat()} UTC")
+def _load_health() -> dict[str, int]:
+    if not os.path.exists(SCRAPER_HEALTH_FILE):
+        return {}
+    try:
+        with open(SCRAPER_HEALTH_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 
-def check_workday_heartbeat(muted: bool = False) -> None:
+def update_scraper_health(failures: dict[str, str], succeeded: list[str]) -> None:
     """
-    Alert via Telegram if the workday (self-hosted) runner hasn't reported in 26 hours.
-    Called by the main job, which restores the heartbeat file from GitHub Actions cache.
+    Track consecutive failures per scraper and alert on sustained breakage.
+
+    A single failed run is usually a blip, so we only warn once a scraper has
+    failed SCRAPER_FAILURE_ALERT_THRESHOLD runs in a row, and send a single
+    "recovered" note when it starts working again. This is what keeps a site
+    redesign from silently turning a scraper into a permanent "0 jobs".
     """
-    if not os.path.exists(HEARTBEAT_FILE):
-        print("[Heartbeat] No heartbeat file found — workday runner may never have run.")
-        return
+    health = _load_health()
 
-    with open(HEARTBEAT_FILE) as f:
-        data = json.load(f)
+    for name, error in failures.items():
+        count = health.get(name, 0) + 1
+        health[name] = count
+        if count == SCRAPER_FAILURE_ALERT_THRESHOLD:
+            send_telegram_message(
+                f"⚠️ <b>{name}</b> has failed {count} runs in a row — it may need fixing.\n"
+                f"<code>{error[:300]}</code>"
+            )
 
-    last_seen = datetime.fromisoformat(data.get("timestamp", "2000-01-01"))
-    age_hours = (datetime.utcnow() - last_seen).total_seconds() / 3600
+    for name in succeeded:
+        if health.get(name, 0) >= SCRAPER_FAILURE_ALERT_THRESHOLD:
+            send_telegram_message(f"✅ <b>{name}</b> is working again.", silent=True)
+        health.pop(name, None)
 
-    print(f"[Heartbeat] Workday runner last seen {age_hours:.1f}h ago.")
-
-    if age_hours > 26:
-        if muted:
-            print("[Heartbeat] Runner offline but notifications are muted — skipping alert.")
-            return
-        send_telegram_message(
-            f"⚠️ Workday runner offline — last seen {age_hours:.0f}h ago.\n"
-            "NVIDIA / Intel / Google / Meta have not been checked."
-        )
+    with open(SCRAPER_HEALTH_FILE, "w") as f:
+        json.dump(health, f, indent=2)
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-def run_all_scrapers() -> list[Job]:
+SCRAPERS = {
+    "Amazon":             fetch_amazon_jobs,
+    "Microsoft":          fetch_microsoft_jobs,
+    "Apple":              fetch_apple_jobs,
+    "Google":             fetch_google_jobs,
+    "Meta":               fetch_meta_jobs,
+    "NVIDIA":             fetch_nvidia_jobs,
+    "Intel":              fetch_intel_jobs,
+    "Mobileye":           fetch_mobileye_jobs,
+    "Motorola Solutions": fetch_motorola_jobs,
+    "Palo Alto Networks": fetch_paloalto_jobs,
+    "monday.com":         fetch_monday_jobs,
+}
+
+
+def run_all_scrapers() -> tuple[list[Job], dict[str, str], list[str]]:
     """
-    Run scrapers and return the combined list of jobs.
+    Run every scraper.
 
-    SCRAPER_GROUP env var controls which subset runs:
-      main    → curl_cffi scrapers (run on ubuntu-latest, no PC needed)
-      workday → Playwright scrapers: NVIDIA, Intel, Google, Meta (run on self-hosted runner, needs PC)
-      unset   → all scrapers
+    Returns (jobs, failures, succeeded) where failures maps scraper name to the
+    error message. A scraper that returns 0 jobs counts as succeeded — only an
+    exception (network error, changed page layout) counts as a failure.
     """
-    group = os.getenv("SCRAPER_GROUP", "all")
+    all_jobs: list[Job] = []
+    failures: dict[str, str] = {}
+    succeeded: list[str] = []
 
-    main_scrapers = [
-        fetch_amazon_jobs,
-        fetch_microsoft_jobs,
-        fetch_apple_jobs,
-        fetch_checkpoint_jobs,
-        fetch_mobileye_jobs,
-        fetch_motorola_jobs,
-        fetch_monday_jobs,
-        fetch_cyberark_jobs,
-    ]
-
-    workday_scrapers = [
-        fetch_nvidia_jobs,
-        fetch_intel_jobs,
-        fetch_google_jobs,
-        fetch_meta_jobs,
-    ]
-
-    if group == "main":
-        scrapers = main_scrapers
-    elif group == "workday":
-        scrapers = workday_scrapers
-    else:
-        scrapers = main_scrapers + workday_scrapers
-
-    all_jobs = []
-
-    for scraper in scrapers:
+    for name, scraper in SCRAPERS.items():
         try:
             company_jobs = scraper()
-            print(f"[{scraper.__name__}] Found {len(company_jobs)} student roles.")
+            print(f"[{name}] Found {len(company_jobs)} student role(s).")
             all_jobs.extend(company_jobs)
+            succeeded.append(name)
         except Exception as e:
-            print(f"[{scraper.__name__}] CRASHED: {e}")
+            print(f"[{name}] FAILED: {e}")
+            failures[name] = str(e)
 
-    return all_jobs
+    return all_jobs, failures, succeeded
 
 
 def main():
     """Entry point — run scrapers, report new jobs, handle bot commands and weekly digest."""
     print("Checking for new student job postings...\n")
 
-    group = os.getenv("SCRAPER_GROUP", "all")
-    is_main  = group in ("main", "all")
-    is_workday = group in ("workday", "all")
-
-    # Main job: pick up any pending /list or /stats commands
-    commands = get_pending_commands() if is_main else []
+    commands = get_pending_commands()
     if commands:
         print(f"[Bot] Pending commands: {commands}")
 
-    notify_settings = _load_notify_settings() if is_main else {}
+    notify_settings = _load_notify_settings()
 
-    # Handle mute/unmute early so heartbeat check respects the new state
     if "/mute" in commands:
         notify_settings["notify_success"] = False
         _save_notify_settings(notify_settings)
@@ -1640,48 +1241,43 @@ def main():
         send_telegram_message("🔔 Success notifications enabled.")
         print("[Bot] Success notifications unmuted.")
 
-    # Workday job: write heartbeat immediately so "PC online" means runner started,
-    # not just that all scrapers completed without error.
-    if is_workday:
-        save_workday_heartbeat()
-
-    # Main job: check if the self-hosted runner has reported recently
-    if is_main:
-        muted = not notify_settings.get("notify_success", True)
-        check_workday_heartbeat(muted=muted)
-
     # Cold start: no seen-jobs file (first run ever, or the GitHub Actions cache
     # expired after 7+ days without runs). Mark everything currently open as seen
     # and send one summary instead of an alert per job.
     cold_start = not os.path.exists(SEEN_JOBS_FILE)
     seen = load_seen_jobs()
-    all_jobs = run_all_scrapers()
+    all_jobs, failures, succeeded = run_all_scrapers()
+
+    update_scraper_health(failures, succeeded)
+
     if "/list" in commands:
         send_list(all_jobs)
     if "/stats" in commands:
         send_stats(all_jobs)
 
-    # New-job alerts
     new_jobs = [j for j in all_jobs if j.job_id not in seen]
     if cold_start:
-        if not all_jobs:
-            # Nothing scraped — don't create an empty file, or the next run
-            # would treat every open role as new.
-            print("[Cold start] No jobs scraped; staying in cold-start mode.")
+        if not succeeded:
+            # Nothing worked — don't create the file, or the next run would
+            # treat every open role as new.
+            print("[Cold start] All scrapers failed; staying in cold-start mode.")
             return
         print(f"[Cold start] Seeding {len(all_jobs)} job(s) as seen without alerting.")
         companies = len({j.company for j in all_jobs})
+        broken = f"\n⚠️ Not working right now: {', '.join(failures)}" if failures else ""
         send_telegram_message(
-            f"🔄 <b>Job alerts are back online ({group})</b>\n"
-            f"Now tracking {len(all_jobs)} open role(s) across {companies} companies.\n"
-            "You'll get alerts for new postings from here on. Send /list to see them all."
+            "🔄 <b>Job alerts are back online</b>\n"
+            f"Watching {len(SCRAPERS)} companies; {len(all_jobs)} matching role(s) open "
+            f"right now across {companies} of them.\n"
+            "You'll get an alert for each new posting from here on. Send /list to see current ones."
+            f"{broken}"
         )
     else:
         notify_new_jobs(new_jobs)
 
-    # Weekly digest — Sunday at 07:00 UTC (≈ 10:00 AM Israel time), main job only
+    # Weekly digest — Sunday at 07:00 UTC (≈ 10:00 AM Israel time)
     now = datetime.utcnow()
-    if is_main and now.weekday() == 6 and now.hour == 7:
+    if now.weekday() == 6 and now.hour == 7:
         print("[Digest] Sending weekly digest...")
         send_weekly_digest(all_jobs)
 
@@ -1692,9 +1288,9 @@ def main():
             seen[job.job_id] = today
     save_seen_jobs(seen)
 
-    # Silent success ping (main job only, if not muted)
-    if is_main and notify_settings.get("notify_success", True):
-        send_telegram_message("✅ Main scraper ran successfully", silent=True)
+    # Silent success ping (if not muted)
+    if notify_settings.get("notify_success", True):
+        send_telegram_message("✅ Scraper ran successfully", silent=True)
 
 
 if __name__ == "__main__":

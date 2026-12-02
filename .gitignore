@@ -8,3 +8,10 @@ venv/
 # Secrets
 .env
 secrets.json
+
+# Runtime state (kept in the Actions cache, not git)
+seen_jobs.json
+telegram_offset.json
+notify_settings.json
+scraper_health.json
+heartbeat_workday.json

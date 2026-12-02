@@ -2,7 +2,7 @@ name: Probe scrapers (temporary)
 on:
   push:
     branches: [claude/add-telegram-bot-commands-6NZle]
-    paths: [.github/workflows/probe.yml, .github/probe_diag.py]
+    paths: [.github/workflows/probe.yml, scraper.py]
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -14,5 +14,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: playwright install chromium --with-deps
-      - name: Probe all scrapers (no Telegram secrets)
-        run: python .github/probe_diag.py
+      - name: Full run 1 (cold start, no Telegram secrets)
+        run: python scraper.py
+      - name: Full run 2 (normal)
+        run: python scraper.py && echo '--- seen ---' && python -c "import json;d=json.load(open('seen_jobs.json'));print(len(d), list(d)[:30])" && cat scraper_health.json

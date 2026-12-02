@@ -54,3 +54,4 @@ You also get a silent weekly digest on Sunday mornings.
 
 Run locally: `pip install -r requirements.txt && playwright install chromium && python scraper.py`
 (put the two variables in a `.env` file).
+

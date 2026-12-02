@@ -10,6 +10,7 @@ venv/
 secrets.json
 
 # Runtime state (kept in the Actions cache, not git)
+state/
 seen_jobs.json
 telegram_offset.json
 notify_settings.json

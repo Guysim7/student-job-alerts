@@ -69,12 +69,13 @@ ISRAEL_KEYWORDS = ["israel", "tel aviv", "tel-aviv", "haifa", "jerusalem", "herz
                    "be'er sheva", "caesarea", "hod hasharon", "kfar saba", "modiin", "modi'in"]
 
 # State files. In GitHub Actions these are carried between runs via actions/cache.
-SEEN_JOBS_FILE        = os.getenv("SEEN_JOBS_FILE", "seen_jobs.json")
+STATE_DIR             = os.getenv("STATE_DIR", ".")   # "state" in GitHub Actions (cached as one folder)
+SEEN_JOBS_FILE        = os.path.join(STATE_DIR, "seen_jobs.json")
 SEEN_JOBS_EXPIRY_DAYS = 90   # forget jobs not seen open for this many days
-TELEGRAM_OFFSET_FILE  = os.getenv("TELEGRAM_OFFSET_FILE", "telegram_offset.json")
-NOTIFY_SETTINGS_FILE  = os.getenv("NOTIFY_SETTINGS_FILE", "notify_settings.json")
-SCRAPER_HEALTH_FILE   = os.getenv("SCRAPER_HEALTH_FILE", "scraper_health.json")
-REQUIREMENTS_FILE     = os.getenv("REQUIREMENTS_FILE", "requirements_cache.json")
+TELEGRAM_OFFSET_FILE  = os.path.join(STATE_DIR, "telegram_offset.json")
+NOTIFY_SETTINGS_FILE  = os.path.join(STATE_DIR, "notify_settings.json")
+SCRAPER_HEALTH_FILE   = os.path.join(STATE_DIR, "scraper_health.json")
+REQUIREMENTS_FILE     = os.path.join(STATE_DIR, "requirements_cache.json")
 
 # Base URL used when building full links to Amazon job listings.
 AMAZON_BASE_URL = "https://www.amazon.jobs"
@@ -1472,6 +1473,7 @@ def run_all_scrapers() -> tuple[list[Job], dict[str, str], list[str]]:
 
 def main():
     """Entry point — run scrapers, report new jobs, handle bot commands and weekly digest."""
+    os.makedirs(STATE_DIR, exist_ok=True)
     print("Checking for new student job postings...\n")
 
     commands = get_pending_commands()

@@ -37,7 +37,20 @@ jobs:
       - name: Install Playwright browser
         run: playwright install chromium --with-deps
 
-      - name: Restore state (seen jobs, bot offset, settings, scraper health)
+      # All bot state lives in state/ and is cached as one folder, so adding a
+      # new state file later doesn't change the cache version and lose history.
+      - name: Restore state
+        uses: actions/cache/restore@v5
+        with:
+          path: state
+          key: bot-state-${{ github.run_id }}
+          restore-keys: |
+            bot-state-
+
+      # One-time migration from the old per-file cache. Safe to delete once a
+      # bot-state-* cache exists.
+      - name: Restore legacy state
+        if: hashFiles('state/seen_jobs.json') == ''
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -50,23 +63,26 @@ jobs:
           restore-keys: |
             seen-jobs-main-
 
+      - name: Move legacy state into state/
+        run: |
+          mkdir -p state
+          for f in seen_jobs.json telegram_offset.json notify_settings.json scraper_health.json requirements_cache.json; do
+            if [ -f "$f" ] && [ ! -f "state/$f" ]; then mv "$f" state/; echo "migrated $f"; fi
+          done
+
       - name: Run scraper
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STATE_DIR: state
         run: python scraper.py
 
       - name: Save state
         uses: actions/cache/save@v5
         if: always()
         with:
-          path: |
-            seen_jobs.json
-            telegram_offset.json
-            notify_settings.json
-            scraper_health.json
-            requirements_cache.json
-          key: seen-jobs-main-${{ github.run_id }}
+          path: state
+          key: bot-state-${{ github.run_id }}
 
       # GitHub disables scheduled workflows in public repos after 60 days without
       # repository activity. Re-enabling the (already enabled) workflow through the

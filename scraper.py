@@ -102,7 +102,7 @@ MICROSOFT_SEARCH_URL = "https://apply.careers.microsoft.com/api/pcsx/search"
 MICROSOFT_BASE_URL = "https://jobs.careers.microsoft.com"
 
 # Apple careers (server-side rendered — job data is embedded in the HTML)
-APPLE_SEARCH_URL = "https://jobs.apple.com/en-us/search?location=israel-ISR&search=intern"
+APPLE_SEARCH_URL = "https://jobs.apple.com/en-us/search"   # ?location=israel-ISR&page=N
 APPLE_BASE_URL   = "https://jobs.apple.com/en-us/details"
 
 # monday.com — Ashby, public job-board API
@@ -603,30 +603,42 @@ def fetch_apple_jobs() -> list[Job]:
     tag). The search page gives titles; each matching job's own page gives the
     full qualifications, which we read for the degree check.
 
-    The search URL uses:
-      - location=israel-ISR   narrow to Israel postings
-      - search=intern         keyword match across title + description
+    We page through all Israel postings (location=israel-ISR) rather than a
+    keyword search, because student roles are often titled "... Student"
+    without the word "intern".
     """
     import re as _re
 
-    try:
-        response = http("GET",
-            APPLE_SEARCH_URL,
-            headers={
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-        )
-        response.raise_for_status()
-    except Exception as e:
-        raise ScraperError(f"[Apple] Request failed: {e}")
+    results: list[dict] = []
+    seen_ids: set = set()
+    for page in range(1, 16):
+        try:
+            response = http("GET",
+                APPLE_SEARCH_URL,
+                params={"location": "israel-ISR", "page": page},
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+            response.raise_for_status()
+        except Exception as e:
+            raise ScraperError(f"[Apple] Request failed: {e}")
 
-    data = _apple_hydration(response.text)
-    if data is None:
-        raise ScraperError("[Apple] Could not find hydration data in page HTML — layout changed?")
+        data = _apple_hydration(response.text)
+        if data is None:
+            raise ScraperError("[Apple] Could not find hydration data in page HTML — layout changed?")
+        batch = [r for r in data.get("loaderData", {}).get("search", {}).get("searchResults", [])
+                 if r.get("positionId") not in seen_ids]
+        if not batch:
+            break
+        seen_ids.update(r.get("positionId") for r in batch)
+        results.extend(batch)
+        time.sleep(0.5)
+    print(f"[Apple] {len(results)} Israel posting(s).")
 
     jobs = []
-    for item in data.get("loaderData", {}).get("search", {}).get("searchResults", []):
+    for item in results:
         position_id = item.get("positionId", "")
         slug        = item.get("transformedPostingTitle", "")
         location    = ", ".join(filter(None, (
@@ -768,7 +780,8 @@ def _workday_fetch(label: str) -> list[Job]:
         offset += len(batch)
         time.sleep(0.3)
 
-    print(f"[{label}] {len(postings)} Israel posting(s) (facet {param}).")
+    candidates = sum(1 for p in postings if _matches_words(p.get("title", ""), STUDENT_KEYWORDS, True))
+    print(f"[{label}] {len(postings)} Israel posting(s) (facet {param}), {candidates} with student keywords in the title.")
 
     jobs = []
     for item in postings:

@@ -1650,6 +1650,10 @@ def main():
         muted = not notify_settings.get("notify_success", True)
         check_workday_heartbeat(muted=muted)
 
+    # Cold start: no seen-jobs file (first run ever, or the GitHub Actions cache
+    # expired after 7+ days without runs). Mark everything currently open as seen
+    # and send one summary instead of an alert per job.
+    cold_start = not os.path.exists(SEEN_JOBS_FILE)
     seen = load_seen_jobs()
     all_jobs = run_all_scrapers()
     if "/list" in commands:
@@ -1659,7 +1663,21 @@ def main():
 
     # New-job alerts
     new_jobs = [j for j in all_jobs if j.job_id not in seen]
-    notify_new_jobs(new_jobs)
+    if cold_start:
+        if not all_jobs:
+            # Nothing scraped — don't create an empty file, or the next run
+            # would treat every open role as new.
+            print("[Cold start] No jobs scraped; staying in cold-start mode.")
+            return
+        print(f"[Cold start] Seeding {len(all_jobs)} job(s) as seen without alerting.")
+        companies = len({j.company for j in all_jobs})
+        send_telegram_message(
+            f"🔄 <b>Job alerts are back online ({group})</b>\n"
+            f"Now tracking {len(all_jobs)} open role(s) across {companies} companies.\n"
+            "You'll get alerts for new postings from here on. Send /list to see them all."
+        )
+    else:
+        notify_new_jobs(new_jobs)
 
     # Weekly digest — Sunday at 07:00 UTC (≈ 10:00 AM Israel time), main job only
     now = datetime.utcnow()

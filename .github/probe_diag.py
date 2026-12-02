@@ -15,36 +15,16 @@ def post(url, body):
         print("   EXC", e); return None
 stud = lambda t: any(k in t.lower() for k in S.STUDENT_KEYWORDS)
 
-print("=== SmartRecruiters")
-for slug in ["checkpointsoftwaretechnologies", "Cyberark1", "CyberArk"]:
-    r = get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings", params={"limit":100})
+print("=== ATS discovery")
+ATS = ["lever","greenhouse","comeet","smartrecruiters","workday","ashby","eightfold","phenom","icims","successfactors","taleo","oraclecloud","bamboo","recruitee","workable","teamtailor","hibob","pinpoint","jobvite","avature","personio"]
+for u in ["https://careers.checkpoint.com/", "https://www.checkpoint.com/careers/", "https://monday.com/careers", "https://www.cyberark.com/careers/", "https://careers.cyberark.com/", "https://www.mobileye.com/careers/", "https://careers.mobileye.com/", "https://jobs.paloaltonetworks.com/en/"]:
+    r = get(u)
     if r is None: continue
-    d = r.json() if r.status_code==200 else {}
-    c = d.get("content", [])
-    il = [x for x in c if x.get("location",{}).get("country","").lower()=="il"]
-    print(f" {slug}: status={r.status_code} total={d.get('totalFound')} page={len(c)} IL={len(il)} student_titles={[x['name'] for x in il if stud(x['name'])][:8]}")
-
-print("=== Apple")
-r = get(S.APPLE_SEARCH_URL)
-if r is not None:
-    print(" status", r.status_code, "len", len(r.text), "hydration" , "__staticRouterHydrationData" in r.text)
-    try:
-        print(" scraper result:", S.fetch_apple_jobs())
-    except Exception as e: print(" EXC", e)
-    r2 = get("https://jobs.apple.com/en-us/search?location=israel-ISR")
-    if r2 is not None:
-        titles = re.findall(r'postingTitle\\\\?"\s*:\s*\\\\?"([^"\\]+)', r2.text)
-        print(" all Israel postings on page1:", len(titles), [t for t in titles if stud(t)][:8])
-
-print("=== monday (Comeet)")
-r = get(S.MONDAY_COMEET_URL, params={"token": S.MONDAY_COMEET_TOKEN})
-if r is not None:
-    print(" status", r.status_code)
-    try:
-        d = r.json(); print(" total", len(d), "student titles:", [x.get('name') for x in d if stud(x.get('name',''))][:10])
-    except Exception as e: print(" body", r.text[:300])
-
-print("=== Mobileye candidates")
+    hosts = sorted(set(re.findall(r'https?:(?:\\\\)?/(?:\\\\)?/([a-z0-9.-]+)', r.text)))
+    ats = sorted(set(m for m in re.findall(r'[a-z0-9.-]*(?:'+"|".join(ATS)+r')[a-z0-9./_-]{0,80}', r.text.lower())))
+    print(f" {u}: {r.status_code} final={str(r.url)[:80]} len={len(r.text)}")
+    print("   ats refs:", ats[:15])
+    print("   hosts:", [h for h in hosts if any(k in h for k in ["api","job","career"]+ATS)][:15])
 for u in ["https://api.lever.co/v0/postings/mobileye?mode=json", "https://careers.mobileye.com/jobs", "https://www.mobileye.com/careers/", "https://careers-api.mobileye.com/jobs"]:
     r = get(u)
     if r is None: continue
@@ -52,7 +32,6 @@ for u in ["https://api.lever.co/v0/postings/mobileye?mode=json", "https://career
     if "lever" in u and r.status_code==200:
         d=r.json(); print("   lever total", len(d), [x['text'] for x in d if stud(x['text'])][:10])
     else:
-        for m in set(re.findall(r'https?://[a-z0-9.-]*(?:api|jobs|careers|lever|greenhouse|comeet|smartrecruiters|workday)[a-z0-9./_-]*', r.text))[:0]: pass
         hosts = sorted(set(re.findall(r'https?://([a-z0-9.-]+)', r.text)))
         print("   hosts:", [h for h in hosts if any(k in h for k in ["api","job","career","lever","greenhouse","comeet","smartrec","workday","ashby","eightfold"])][:15])
 

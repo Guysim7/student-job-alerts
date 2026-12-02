@@ -521,7 +521,9 @@ def _eightfold_fetch(label: str) -> list[Job]:
     """
     site = EIGHTFOLD_SITES[label]
     positions: dict = {}
-    for query in EIGHTFOLD_QUERIES:
+    for i, query in enumerate(EIGHTFOLD_QUERIES):
+        if i:
+            time.sleep(1.5)   # Microsoft rate-limits back-to-back searches
         start = 0
         while start < 500:
             try:

@@ -22,7 +22,7 @@ Usage:
 import json
 import os
 import time
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 # curl_cffi impersonates Chrome's TLS fingerprint, which bypasses Cloudflare bot
 # detection on sites like NVIDIA. It is API-compatible with the requests library.
 from curl_cffi import requests
@@ -58,6 +58,7 @@ CS_KEYWORDS = [
     "algorithm", "computer", "cloud", "devops", "platform",
     "research intern",  # keep research internships (often CS-relevant)
     "product",          # product roles can be relevant for CS students
+    "soc", "qa", "firmware", "embedded", "verification", "automation",
 ]
 
 # Only jobs located in Israel will be reported.
@@ -133,6 +134,27 @@ class ScraperError(Exception):
     """Raised when a scraper can't reach or parse its source (as opposed to finding 0 jobs)."""
 
 
+def _matches_words(text: str, keywords: list[str], whole_word: bool) -> bool:
+    """
+    Case-insensitive keyword match on word boundaries.
+
+    whole_word=True:  keyword must be a whole word (plural "s" allowed).
+    whole_word=False: keyword must start at a word boundary; short keywords
+                      (≤ 3 chars, e.g. "ai", "ml") still require a whole word.
+    """
+    import re as _re
+    text = text.lower()
+    for kw in keywords:
+        k = _re.escape(kw.lower())
+        if whole_word or len(kw) <= 3:
+            pattern = rf"(?<![a-z0-9]){k}s?(?![a-z0-9])"
+        else:
+            pattern = rf"(?<![a-z0-9]){k}"
+        if _re.search(pattern, text):
+            return True
+    return False
+
+
 class Job:
     """Represents a single job posting."""
 
@@ -156,9 +178,9 @@ class Job:
         self.summary  = summary
 
     def is_student_role(self) -> bool:
-        """Return True if the job title contains any student-relevant keyword."""
-        title_lower = self.title.lower()
-        return any(kw in title_lower for kw in STUDENT_KEYWORDS)
+        """Return True if the job title contains any student-relevant keyword (whole words,
+        so "International Sales" doesn't count as "intern")."""
+        return _matches_words(self.title, STUDENT_KEYWORDS, whole_word=True)
 
     def is_in_israel(self) -> bool:
         """Return True if the job location is in Israel."""
@@ -176,8 +198,9 @@ class Job:
         # Reject PhD / MSc roles
         if any(kw in title_lower for kw in DEGREE_EXCLUDE_KEYWORDS):
             return False
-        # Keep only CS-relevant roles
-        return any(kw in title_lower for kw in CS_KEYWORDS)
+        # Keep only CS-relevant roles. Match at the start of a word so "engineer"
+        # also matches "engineering" but "ai" doesn't match "maintenance".
+        return _matches_words(self.title, CS_KEYWORDS, whole_word=False)
 
     def age_in_days(self) -> int | None:
         """
@@ -1276,7 +1299,7 @@ def main():
         notify_new_jobs(new_jobs)
 
     # Weekly digest — Sunday at 07:00 UTC (≈ 10:00 AM Israel time)
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     if now.weekday() == 6 and now.hour == 7:
         print("[Digest] Sending weekly digest...")
         send_weekly_digest(all_jobs)

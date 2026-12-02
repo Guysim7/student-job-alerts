@@ -14,9 +14,8 @@ Runs hourly on GitHub Actions (GitHub's servers — no PC needed).
 | Apple | jobs.apple.com (server-rendered data) |
 | Google | Google Careers (server-rendered data) |
 | Meta | metacareers.com (Playwright) |
-| NVIDIA, Intel, Motorola Solutions | Workday API |
+| NVIDIA | Workday API |
 | Palo Alto Networks (incl. CyberArk) | Workday API |
-| Mobileye | Lever (EU) API |
 | monday.com | Ashby API |
 
 Jobs are kept only if the title looks like a student role, is CS-relevant, isn't PhD/MSc-only,

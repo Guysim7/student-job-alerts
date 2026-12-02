@@ -5,7 +5,7 @@ Fetches student/intern job postings from top tech companies and
 reports any newly seen ones since the last run.
 
 Currently supported companies: Amazon, Microsoft, Apple, Google, Meta, NVIDIA,
-Intel, Mobileye, Motorola Solutions, Palo Alto Networks (incl. CyberArk), monday.com.
+Palo Alto Networks (incl. CyberArk), monday.com.
 Only Meta needs Playwright (a real browser); everything else is plain HTTP.
 
 How it works:
@@ -78,23 +78,13 @@ AMAZON_BASE_URL = "https://www.amazon.jobs"
 
 # NVIDIA Workday API — base URL (location facet filter causes intermittent 400s so we
 # paginate all intern results and filter Israel client-side instead).
-# Workday career sites. All four expose the same public JSON API ("cxs"), which
+# Workday career sites. Both expose the same public JSON API ("cxs"), which
 # answers direct requests even though the human-facing pages sit behind Cloudflare.
 WORKDAY_SITES = {
     "NVIDIA": {
         "api":  "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs",
         "base": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite",
         "id_prefix": "nvidia",
-    },
-    "Intel": {
-        "api":  "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs",
-        "base": "https://intel.wd1.myworkdayjobs.com/en-US/External",
-        "id_prefix": "intel",
-    },
-    "Motorola Solutions": {
-        "api":  "https://motorolasolutions.wd5.myworkdayjobs.com/wday/cxs/motorolasolutions/Careers/jobs",
-        "base": "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers",
-        "id_prefix": "motorola",
     },
     # CyberArk was acquired by Palo Alto Networks; its Israel roles are posted here now.
     "Palo Alto Networks": {
@@ -111,9 +101,6 @@ MICROSOFT_BASE_URL = "https://jobs.careers.microsoft.com"
 # Apple careers (server-side rendered — job data is embedded in the HTML)
 APPLE_SEARCH_URL = "https://jobs.apple.com/en-us/search?location=israel-ISR&search=intern"
 APPLE_BASE_URL   = "https://jobs.apple.com/en-us/details"
-
-# Mobileye — Lever (EU instance), public postings API
-MOBILEYE_API_URL = "https://api.eu.lever.co/v0/postings/mobileye?mode=json"
 
 # monday.com — Ashby, public job-board API
 MONDAY_ASHBY_URL = "https://api.ashbyhq.com/posting-api/job-board/monday.com"
@@ -600,7 +587,7 @@ def _workday_fetch(label: str) -> list[Job]:
     for item in postings:
         path = item.get("externalPath", "")
         fields = item.get("bulletFields") or []
-        req_id = fields[-1] if fields else path   # Motorola puts location first, ID last
+        req_id = fields[-1] if fields else path   # some sites put location first, ID last
         job = Job(
             job_id   = f"{site['id_prefix']}_{req_id}",
             title    = item.get("title", ""),
@@ -618,56 +605,9 @@ def fetch_nvidia_jobs() -> list[Job]:
     return _workday_fetch("NVIDIA")
 
 
-def fetch_intel_jobs() -> list[Job]:
-    return _workday_fetch("Intel")
-
-
-def fetch_motorola_jobs() -> list[Job]:
-    return _workday_fetch("Motorola Solutions")
-
-
 def fetch_paloalto_jobs() -> list[Job]:
     """Palo Alto Networks — includes former CyberArk roles after the acquisition."""
     return _workday_fetch("Palo Alto Networks")
-
-
-def fetch_mobileye_jobs() -> list[Job]:
-    """
-    Fetch Mobileye postings from their Lever job board (EU instance).
-
-    One request returns every posting. createdAt is a Unix timestamp in ms.
-    """
-    try:
-        response = requests.get(MOBILEYE_API_URL, impersonate="chrome", timeout=20)
-        response.raise_for_status()
-        raw = response.json()
-    except Exception as e:
-        raise ScraperError(f"[Mobileye] Request failed: {e}")
-
-    jobs = []
-    for item in raw:
-        categories = item.get("categories", {}) or {}
-        locations  = categories.get("allLocations") or [categories.get("location", "")]
-        location   = ", ".join(filter(None, locations))
-        if not any(kw in location.lower() for kw in ISRAEL_KEYWORDS):
-            continue
-
-        created_ms = item.get("createdAt", 0)
-        posted     = datetime.fromtimestamp(created_ms / 1000).strftime("%Y-%m-%d") if created_ms else ""
-        desc       = item.get("descriptionPlain", "") or ""
-
-        job = Job(
-            job_id   = f"mobileye_{item.get('id', '')}",
-            title    = item.get("text", ""),
-            company  = "Mobileye",
-            location = location,
-            url      = item.get("hostedUrl", "") or item.get("applyUrl", ""),
-            posted   = posted,
-            summary  = desc[:400] + "…" if len(desc) > 400 else desc,
-        )
-        if job.is_student_role() and job.is_bsc_level():
-            jobs.append(job)
-    return jobs
 
 
 def fetch_monday_jobs() -> list[Job]:
@@ -1210,9 +1150,6 @@ SCRAPERS = {
     "Google":             fetch_google_jobs,
     "Meta":               fetch_meta_jobs,
     "NVIDIA":             fetch_nvidia_jobs,
-    "Intel":              fetch_intel_jobs,
-    "Mobileye":           fetch_mobileye_jobs,
-    "Motorola Solutions": fetch_motorola_jobs,
     "Palo Alto Networks": fetch_paloalto_jobs,
     "monday.com":         fetch_monday_jobs,
 }

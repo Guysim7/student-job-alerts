@@ -10,11 +10,10 @@ Runs every 20 minutes on GitHub Actions (GitHub's servers — no PC needed).
 | Company | Source |
 |---|---|
 | Amazon | amazon.jobs search API |
-| Microsoft | careers search API |
+| Microsoft, NVIDIA | Eightfold careers API (jobs.nvidia.com) |
 | Apple | jobs.apple.com (server-rendered data) |
 | Google | Google Careers (server-rendered data) |
 | Meta | metacareers.com (Playwright) |
-| NVIDIA | Workday API |
 | Palo Alto Networks (incl. CyberArk) | Workday API |
 | monday.com | Ashby API |
 

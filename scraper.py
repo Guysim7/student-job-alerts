@@ -80,16 +80,9 @@ REQUIREMENTS_FILE     = os.path.join(STATE_DIR, "requirements_cache.json")
 # Base URL used when building full links to Amazon job listings.
 AMAZON_BASE_URL = "https://www.amazon.jobs"
 
-# NVIDIA Workday API — base URL (location facet filter causes intermittent 400s so we
-# paginate all intern results and filter Israel client-side instead).
-# Workday career sites. Both expose the same public JSON API ("cxs"), which
+# Workday career sites. They expose the same public JSON API ("cxs"), which
 # answers direct requests even though the human-facing pages sit behind Cloudflare.
 WORKDAY_SITES = {
-    "NVIDIA": {
-        "api":  "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs",
-        "base": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite",
-        "id_prefix": "nvidia",
-    },
     # CyberArk was acquired by Palo Alto Networks; its Israel roles are posted here now.
     "Palo Alto Networks": {
         "api":  "https://paloaltonetworks.wd5.myworkdayjobs.com/wday/cxs/paloaltonetworks/PANWExternalCareers/jobs",
@@ -99,8 +92,22 @@ WORKDAY_SITES = {
 }
 
 # Microsoft careers API
-MICROSOFT_SEARCH_URL = "https://apply.careers.microsoft.com/api/pcsx/search"
-MICROSOFT_BASE_URL = "https://jobs.careers.microsoft.com"
+# Career sites built on Eightfold ("PCSX" API): one search endpoint plus a
+# per-position details endpoint with the full description and public URL.
+EIGHTFOLD_SITES = {
+    "Microsoft": {
+        "base": "https://apply.careers.microsoft.com", "domain": "microsoft.com",
+        "id_field": "id", "id_prefix": "microsoft",
+    },
+    # jobs.nvidia.com lists roles that NVIDIA's public Workday site doesn't.
+    "NVIDIA": {
+        "base": "https://jobs.nvidia.com", "domain": "nvidia.com",
+        "id_field": "displayJobId", "id_prefix": "nvidia",   # e.g. nvidia_JR2030035
+    },
+}
+# Eightfold searches match titles and descriptions; one search per keyword,
+# then our own title filter decides.
+EIGHTFOLD_QUERIES = ["student", "intern", "graduate", "new grad"]
 
 # Apple careers (server-side rendered — job data is embedded in the HTML)
 APPLE_SEARCH_URL = "https://jobs.apple.com/en-us/search"   # ?location=israel-ISR&page=N
@@ -483,108 +490,72 @@ def fetch_amazon_jobs() -> list[Job]:
     return jobs
 
 
-def _fetch_microsoft_details(position_id: int) -> tuple[str, str, str]:
-    """
-    Fetch the job description for a single Microsoft position and extract
-    the qualifications section as a short summary.
-
-    Also returns the public URL for the job listing, which is the correct
-    link to share (the search API returns an internal path that redirects
-    to the homepage instead of the job page).
-
-    Args:
-        position_id: The numeric job ID from the search results.
-
-    Returns:
-        A tuple of (summary, public_url, full_description_html).
-    """
+def _eightfold_details(label: str, position_id) -> tuple[str, str, str]:
+    """Return (summary, public_url, description_html) for one Eightfold position."""
+    site = EIGHTFOLD_SITES[label]
     try:
-        r = http("GET", 
-            f"https://apply.careers.microsoft.com/api/pcsx/position_details"
-            f"?position_id={position_id}&domain=microsoft.com&hl=en",
-            impersonate="chrome",
-            timeout=10,
-        )
+        r = http("GET", f"{site['base']}/api/pcsx/position_details",
+                 params={"position_id": position_id, "domain": site["domain"], "hl": "en"})
         r.raise_for_status()
         data = r.json().get("data", {})
-
-        # Strip HTML tags from the job description
-        import re as _re
-        desc = _re.sub(r"<[^>]+>", " ", data.get("jobDescription", ""))
-        desc = _re.sub(r"\s+", " ", desc).strip()
-
-        # Extract from the "Qualifications" section onward
-        qual_idx = desc.lower().find("qualif")
-        summary = desc[qual_idx:qual_idx + 500] + "…" if qual_idx >= 0 else desc[:400] + "…"
-
-        public_url = data.get("publicUrl", "")
-        return summary, public_url, data.get("jobDescription", "")
-
     except Exception as e:
-        raise ScraperError(f"[Microsoft] Details fetch failed for {position_id}: {e}")
+        raise ScraperError(f"[{label}] Details fetch failed for {position_id}: {e}")
+
+    description = data.get("jobDescription", "")
+    desc = html_to_text(description)
+    qual_idx = desc.lower().find("qualif")
+    if qual_idx < 0:
+        qual_idx = desc.lower().find("what we need")
+    summary = desc[qual_idx:qual_idx + 500] + "…" if qual_idx >= 0 else desc[:400] + "…"
+    return summary, data.get("publicUrl", ""), description
 
 
-def fetch_microsoft_jobs() -> list[Job]:
+def _eightfold_fetch(label: str) -> list[Job]:
     """
-    Fetch student / intern job postings from Microsoft's careers API.
+    Fetch student roles in Israel from an Eightfold career site.
 
-    Microsoft's careers site (jobs.careers.microsoft.com) loads job data via
-    an internal API at apply.careers.microsoft.com. This endpoint was discovered
-    by intercepting XHR network calls on the careers page using Playwright.
-
-    For each matching job we fetch position_details to get:
-      - A qualifications summary for the Telegram notification.
-      - The correct public URL (the search API returns an internal path that
-        redirects to the homepage rather than the job page).
-
-    Returns:
-        A list of Job objects for student roles located in Israel.
+    Runs one search per keyword (location=Israel), pages through results,
+    then applies the title filter and the description check. The details
+    endpoint also gives the correct public URL — positionUrl from the search
+    redirects to the homepage on some sites.
     """
-    params = {
-        "domain": "microsoft.com",
-        "query": "intern",
-        "location": "Israel",
-        "start": "0",
-        "num": "50",
-    }
+    site = EIGHTFOLD_SITES[label]
+    positions: dict = {}
+    for query in EIGHTFOLD_QUERIES:
+        start = 0
+        while start < 500:
+            try:
+                r = http("GET", f"{site['base']}/api/pcsx/search", params={
+                    "domain": site["domain"], "query": query, "location": "Israel",
+                    "start": start, "num": 50,
+                })
+                r.raise_for_status()
+                data = r.json().get("data", {})
+            except Exception as e:
+                raise ScraperError(f"[{label}] Search failed: {e}")
+            batch = data.get("positions", [])
+            for item in batch:
+                positions.setdefault(item.get("id"), item)
+            start += len(batch)
+            if not batch or start >= (data.get("count") or 0):
+                break
+            time.sleep(0.3)
 
-    try:
-        response = http("GET", 
-            MICROSOFT_SEARCH_URL,
-            params=params,
-            impersonate="chrome",
-            timeout=10,
-        )
-        response.raise_for_status()
-    except Exception as e:
-        raise ScraperError(f"[Microsoft] Request failed: {e}")
-
-    try:
-        positions = response.json().get("data", {}).get("positions", [])
-    except Exception as e:
-        raise ScraperError(f"[Microsoft] Failed to parse response: {e}")
     jobs = []
-
-    for item in positions:
-        location = ", ".join(item.get("locations", []))
-        position_id = item.get("id", "")
-
+    for position_id, item in positions.items():
         job = Job(
-            job_id   = f"microsoft_{position_id}",
+            job_id   = f"{site['id_prefix']}_{item.get(site['id_field']) or position_id}",
             title    = item.get("name", ""),
-            company  = "Microsoft",
-            location = location,
+            company  = label,
+            location = ", ".join(item.get("locations", [])),
             posted   = datetime.fromtimestamp(item["postedTs"]).strftime("%B %d, %Y") if item.get("postedTs") else "",
-            url      = "",      # filled in below after fetching details
-            summary  = "",      # filled in below after fetching details
+            url      = site["base"] + item.get("positionUrl", ""),
         )
-
-        if not job.passes_title_filter():
+        if not (job.is_in_israel() and job.passes_title_filter()):
             continue
-        job.url = MICROSOFT_BASE_URL + item.get("positionUrl", "")
 
         def fetch_details(job=job, position_id=position_id):
-            summary, public_url, description = _fetch_microsoft_details(position_id)
+            summary, public_url, description = _eightfold_details(label, position_id)
             job.summary = summary
             job.url = public_url or job.url
             return description
@@ -592,7 +563,16 @@ def fetch_microsoft_jobs() -> list[Job]:
         if job.check_requirements(fetch_details):
             jobs.append(job)
 
+    print(f"[{label}] {len(positions)} search result(s) in Israel.")
     return jobs
+
+
+def fetch_microsoft_jobs() -> list[Job]:
+    return _eightfold_fetch("Microsoft")
+
+
+def fetch_nvidia_jobs() -> list[Job]:
+    return _eightfold_fetch("NVIDIA")
 
 
 def fetch_apple_jobs() -> list[Job]:
@@ -810,10 +790,6 @@ def _workday_job_text(api_url: str, external_path: str) -> str:
     response = http("GET", detail_url, headers={"Accept": "application/json"})
     response.raise_for_status()
     return response.json().get("jobPostingInfo", {}).get("jobDescription", "")
-
-
-def fetch_nvidia_jobs() -> list[Job]:
-    return _workday_fetch("NVIDIA")
 
 
 def fetch_paloalto_jobs() -> list[Job]:

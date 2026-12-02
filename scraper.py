@@ -114,9 +114,9 @@ GOOGLE_JOB_URL    = "https://www.google.com/about/careers/applications/jobs/resu
 # Meta careers (client-side GraphQL — needs a real browser via Playwright)
 META_PAGE_URL = "https://www.metacareers.com/jobsearch/?offices[0]=Israel"
 
-# A scraper that fails this many runs in a row (≈ hours, at the hourly schedule)
-# triggers a one-time Telegram warning, and a follow-up when it recovers.
-SCRAPER_FAILURE_ALERT_THRESHOLD = 6
+# A scraper that fails this many runs in a row (18 runs ≈ 6 hours at one run
+# every 20 minutes) triggers a one-time Telegram warning, and a follow-up when it recovers.
+SCRAPER_FAILURE_ALERT_THRESHOLD = 18
 
 
 ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")

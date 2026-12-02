@@ -3,7 +3,7 @@
 Watches tech companies' career sites for **student / intern / new-grad roles in Israel**
 and sends each new posting to Telegram.
 
-Runs hourly on GitHub Actions (GitHub's servers — no PC needed).
+Runs every 20 minutes on GitHub Actions (GitHub's servers — no PC needed).
 
 ## Companies
 
@@ -23,7 +23,7 @@ and is located in Israel. See the keyword lists at the top of `scraper.py`.
 
 ## Telegram bot commands
 
-Send these to the bot; they're answered on the next hourly run.
+Send these to the bot; they're answered on the next run (within ~20 minutes).
 
 - `/list` — all currently open matching roles, grouped by company
 - `/stats` — count of open roles per company
@@ -33,7 +33,7 @@ You also get a silent weekly digest on Sunday mornings.
 
 ## Self-monitoring
 
-- If a scraper fails 6 runs in a row (site changed, API moved), the bot sends one ⚠️ warning,
+- If a scraper fails for ~6 hours straight (18 runs) (site changed, API moved), the bot sends one ⚠️ warning,
   and a ✅ note when it recovers.
 - If the saved state is lost (e.g. the Actions cache expired), the next run marks all
   current openings as seen and sends a single "back online" summary instead of flooding you.

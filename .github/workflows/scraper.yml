@@ -2,8 +2,9 @@ name: Student Job Alerts
 
 on:
   schedule:
-    # Every hour, 24/7
-    - cron: "0 * * * *"
+    # Every 20 minutes, 24/7. Offset from :00 because GitHub delays runs
+    # scheduled on the hour the most.
+    - cron: "7,27,47 * * * *"
   workflow_dispatch:
 
 # Never run two scrapes at once — they'd race on the seen-jobs cache.
